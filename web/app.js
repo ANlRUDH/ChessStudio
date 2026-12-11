@@ -1076,6 +1076,10 @@
   }
 
   function updateEvalDisplays(whiteWinPct, displayStr) {
+    state.lastEvalWinPct = whiteWinPct;
+    state.lastEvalDisplay = displayStr;
+    const bar = $("vertEvalBar");
+    if (bar) bar.classList.toggle("flipped", board.flipped);
     const pct = Math.max(2, Math.min(98, whiteWinPct));
     $("vertEvalBlack").style.height = `${100 - pct}%`;
     $("vertEvalNum").textContent = displayStr;
@@ -1091,7 +1095,8 @@
 
     const w = 300;
     const h = 110;
-    const vals = [50, ...state.moves.map((m) => (typeof m.win_pct === "number" ? m.win_pct : 50))];
+    const rawVals = [50, ...state.moves.map((m) => (typeof m.win_pct === "number" ? m.win_pct : 50))];
+    const vals = board.flipped ? rawVals.map((wp) => 100 - wp) : rawVals;
     const stepX = vals.length > 1 ? w / (vals.length - 1) : w;
 
     let lineD = "";
@@ -1380,6 +1385,12 @@
       $("topPlayerName").innerHTML = bHtml;
       $("bottomPlayerName").innerHTML = wHtml;
     }
+    const bar = $("vertEvalBar");
+    if (bar) bar.classList.toggle("flipped", board.flipped);
+    if (typeof state.lastEvalWinPct === "number" && state.lastEvalDisplay) {
+      updateEvalDisplays(state.lastEvalWinPct, state.lastEvalDisplay);
+    }
+    renderEvalGraph();
     renderCapturedAndMaterial();
   }
 

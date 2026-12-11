@@ -417,6 +417,9 @@ input, textarea, select {
   display: flex;
   flex-direction: column;
 }
+.vert-eval-bar.flipped {
+  flex-direction: column-reverse;
+}
 .vert-eval-black {
   width: 100%;
   background: #141a21;
