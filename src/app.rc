@@ -1,0 +1,19 @@
+1 ICON "app.ico"
+1 24 "app.manifest"
+
+101 RCDATA "../web/index.html"
+102 RCDATA "../web/styles.css"
+103 RCDATA "../web/board.js"
+104 RCDATA "../web/app.js"
+105 RCDATA "../web/world-map.svg"
+106 RCDATA "../web/app-icon.png"
+107 RCDATA "app.ico"
+
+201 RCDATA "../data/openings/a.tsv"
+202 RCDATA "../data/openings/b.tsv"
+203 RCDATA "../data/openings/c.tsv"
+204 RCDATA "../data/openings/d.tsv"
+205 RCDATA "../data/openings/e.tsv"
+
+301 RCDATA "../data/endgames.json"
+302 RCDATA "../data/maia-1500.pb.gz"

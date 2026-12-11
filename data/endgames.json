@@ -1,0 +1,102 @@
+[
+  {
+    "id": "kp-opposition",
+    "title": "King & Pawn: Direct Opposition",
+    "category": "Pawn Endgames",
+    "difficulty": "Beginner",
+    "goal": "win",
+    "side": "w",
+    "fen": "4k3/8/4K3/4P3/8/8/8/8 w - - 0 1",
+    "description": "Use opposition and outflanking to escort the pawn to promotion."
+  },
+  {
+    "id": "square-of-pawn",
+    "title": "Rule of the Square",
+    "category": "Pawn Endgames",
+    "difficulty": "Beginner",
+    "goal": "draw",
+    "side": "w",
+    "fen": "8/8/k7/8/p7/8/4K3/8 w - - 0 1",
+    "description": "Step into the pawn's square immediately to catch the passer and hold the draw."
+  },
+  {
+    "id": "lucena-bridge",
+    "title": "Lucena Position (Building a Bridge)",
+    "category": "Rook Endgames",
+    "difficulty": "Intermediate",
+    "goal": "win",
+    "side": "w",
+    "fen": "1K1k4/1P6/8/8/8/8/r7/2R5 w - - 0 1",
+    "description": "White's pawn is on the 7th rank. Use the rook on the 4th rank to shield the king from checks."
+  },
+  {
+    "id": "philidor-defense",
+    "title": "Philidor Defense (3rd Rank Cut-off)",
+    "category": "Rook Endgames",
+    "difficulty": "Intermediate",
+    "goal": "draw",
+    "side": "b",
+    "fen": "4k3/8/4PK2/8/8/8/3r4/4R3 b - - 0 1",
+    "description": "Keep the rook on the 3rd rank until the pawn advances, then switch to checking from behind."
+  },
+  {
+    "id": "vancura-defense",
+    "title": "Rook vs Rook + a-Pawn (Vancura)",
+    "category": "Rook Endgames",
+    "difficulty": "Advanced",
+    "goal": "draw",
+    "side": "b",
+    "fen": "8/R7/P7/6k1/8/8/4r3/6K1 b - - 0 1",
+    "description": "Attack the a-pawn laterally from the side to prevent the defending rook from escaping."
+  },
+  {
+    "id": "queen-vs-pawn-7th",
+    "title": "Queen vs Pawn on the 7th Rank",
+    "category": "Queen Endgames",
+    "difficulty": "Intermediate",
+    "goal": "win",
+    "side": "w",
+    "fen": "8/2p5/8/8/8/4K3/8/3Q2k1 w - - 0 1",
+    "description": "Repeatedly check and force the defending king in front of its pawn to bring your king closer."
+  },
+  {
+    "id": "bishop-knight-mate",
+    "title": "Bishop & Knight Checkmate",
+    "category": "Minor Piece Mates",
+    "difficulty": "Advanced",
+    "goal": "win",
+    "side": "w",
+    "fen": "8/8/8/3k4/8/8/3BN3/4K3 w - - 0 1",
+    "description": "Drive the defending king into the corner matching your bishop's color within 50 moves."
+  },
+  {
+    "id": "wrong-rook-pawn",
+    "title": "Wrong-Colored Bishop & Rook Pawn",
+    "category": "Minor Piece Endgames",
+    "difficulty": "Beginner",
+    "goal": "draw",
+    "side": "b",
+    "fen": "7k/8/6K1/7P/6B1/8/8/8 b - - 0 1",
+    "description": "Reach the h8 corner and hold the fortress draw against the wrong-colored bishop."
+  },
+  {
+    "id": "saavedra-study",
+    "title": "Saavedra Study (Underpromotion)",
+    "category": "Tactical Studies",
+    "difficulty": "Master",
+    "goal": "win",
+    "side": "w",
+    "fen": "8/8/1KP5/3r4/8/8/8/k7 w - - 0 1",
+    "description": "Avoid the stalemate trap with a precise rook underpromotion."
+  },
+  {
+    "id": "two-bishops-mate",
+    "title": "Two Bishops Checkmate",
+    "category": "Minor Piece Mates",
+    "difficulty": "Beginner",
+    "goal": "win",
+    "side": "w",
+    "fen": "8/8/8/4k3/8/8/3BB3/4K3 w - - 0 1",
+    "description": "Use the bishop pair to restrict the enemy king and herd it to a corner."
+  }
+]
