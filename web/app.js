@@ -432,6 +432,9 @@
     updateOpeningBanner(data.opening);
     updateGameBanner();
     renderCapturedAndMaterial();
+    if (curMove && typeof curMove.win_pct === "number" && curMove.eval_display) {
+      updateEvalDisplays(curMove.win_pct, curMove.eval_display);
+    }
     renderCoachBubble();
     renderMovesList();
     renderEvalGraph();

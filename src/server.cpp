@@ -634,7 +634,7 @@ void StudioServer::send_http(uintptr_t sock_val, int status, const std::string& 
     oss << "HTTP/1.1 " << status << " " << status_text << "\r\n"
         << "Content-Type: " << content_type << "\r\n"
         << "Content-Length: " << body.size() << "\r\n"
-        << "Cache-Control: no-cache\r\n"
+        << "Cache-Control: no-store, max-age=0\r\n"
         << "\r\n";
     std::string head = oss.str();
     SOCKET s = static_cast<SOCKET>(sock_val);
