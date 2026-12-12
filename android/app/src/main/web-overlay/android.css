@@ -620,3 +620,16 @@ html.cs-android body {
   .cs-board-actions .btn { font-size: 9.5px; padding: 3px 2px; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+html.cs-android[data-ui-mood="high"] .cs-subdock {
+  border-color: rgba(0, 245, 255, 0.45);
+  box-shadow: 0 0 14px rgba(0, 245, 255, 0.25), 0 0 22px rgba(255, 43, 214, 0.16);
+}
+html.cs-android[data-ui-mood="high"] .cs-subdock-tab.active {
+  background: linear-gradient(135deg, rgba(0, 245, 255, 0.28), rgba(255, 43, 214, 0.25));
+  box-shadow: inset 0 0 0 1px #00f5ff, 0 0 10px rgba(0, 245, 255, 0.45);
+}
+html.cs-android[data-ui-mood="high"] .cs-movenav {
+  border-top-color: #00f5ff;
+  box-shadow: 0 -2px 12px rgba(0, 245, 255, 0.2);
+}

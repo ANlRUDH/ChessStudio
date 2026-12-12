@@ -1476,6 +1476,8 @@ input, textarea, select {
 
 .modal-card {
   width: min(440px, 92vw);
+  max-height: 90vh;
+  overflow-y: auto;
   background: var(--bg-2);
   border: 1px solid var(--border-hi);
   border-radius: 10px;
@@ -2020,3 +2022,254 @@ input, textarea, select {
   height: 28px;
   pointer-events: none;
 }
+
+/* Settings: How are you? (Normal vs High Neon) */
+.mood-setting-card { cursor: default; }
+.mood-choice-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+.mood-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-0);
+  color: var(--text-1);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, box-shadow 0.14s, color 0.14s;
+}
+.mood-pill:hover {
+  border-color: var(--border-hi);
+  color: var(--text-0);
+}
+.mood-pill input[type="radio"] {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.mood-pill:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  color: var(--text-0);
+}
+.mood-pill-high:has(input:checked) {
+  border-color: #ff2bd6;
+  background: linear-gradient(135deg, rgba(0, 245, 255, 0.22), rgba(255, 43, 214, 0.24));
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(255, 43, 214, 0.45), inset 0 0 8px rgba(0, 245, 255, 0.25);
+}
+
+/* =========================================================================
+   Flashy Neon Theme ("How are you?" -> b) High)
+   ========================================================================= */
+html[data-ui-mood="high"] {
+  --bg-0: #05020d;
+  --bg-1: #0b051d;
+  --bg-2: #11082b;
+  --bg-3: #1b0e42;
+  --border: rgba(0, 245, 255, 0.34);
+  --border-hi: #ff2bd6;
+  --text-0: #ffffff;
+  --text-1: #d9f9ff;
+  --text-2: #b994ff;
+  --accent: #00f5ff;
+  --accent-dim: rgba(0, 245, 255, 0.20);
+  --green: #39ff14;
+  --green-dim: rgba(57, 255, 20, 0.18);
+  --red: #ff2a6d;
+  --amber: #ffe600;
+  --orange: #ff7b00;
+  --blue: #00b3ff;
+  --purple: #d946ef;
+  --sq-light: #271754;
+  --sq-dark: #0d0720;
+  --sq-sel: rgba(0, 245, 255, 0.48);
+  --sq-last: rgba(255, 43, 214, 0.36);
+}
+
+@keyframes neonBoardPulse {
+  0%, 100% {
+    box-shadow: 0 0 14px rgba(0, 245, 255, 0.55), 0 0 32px rgba(255, 43, 214, 0.28), inset 0 0 12px rgba(0, 245, 255, 0.22);
+    border-color: #00f5ff;
+  }
+  50% {
+    box-shadow: 0 0 18px rgba(255, 43, 214, 0.65), 0 0 38px rgba(0, 245, 255, 0.34), inset 0 0 14px rgba(255, 43, 214, 0.25);
+    border-color: #ff2bd6;
+  }
+}
+
+@keyframes neonAuraShift {
+  0%, 100% {
+    filter: hue-rotate(0deg);
+  }
+  50% {
+    filter: hue-rotate(14deg);
+  }
+}
+
+html[data-ui-mood="high"] body {
+  background:
+    radial-gradient(circle at 14% 16%, rgba(0, 245, 255, 0.14), transparent 36%),
+    radial-gradient(circle at 86% 18%, rgba(255, 43, 214, 0.15), transparent 38%),
+    radial-gradient(circle at 52% 90%, rgba(57, 255, 20, 0.08), transparent 42%),
+    linear-gradient(rgba(0, 245, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 43, 214, 0.03) 1px, transparent 1px),
+    #05020d;
+  background-size: 100% 100%, 100% 100%, 100% 100%, 28px 28px, 28px 28px, 100% 100%;
+}
+
+html[data-ui-mood="high"] .rail {
+  background: linear-gradient(180deg, #0b041c 0%, #110628 100%);
+  border-right-color: rgba(0, 245, 255, 0.4);
+  box-shadow: 2px 0 18px rgba(0, 245, 255, 0.16);
+}
+
+html[data-ui-mood="high"] .brand-mark {
+  border-color: #00f5ff;
+  box-shadow: 0 0 12px rgba(0, 245, 255, 0.55), 0 0 20px rgba(255, 43, 214, 0.35);
+}
+
+html[data-ui-mood="high"] .rail-btn.active {
+  color: #00f5ff;
+  background: rgba(0, 245, 255, 0.18);
+  border-color: #00f5ff;
+  box-shadow: 0 0 12px rgba(0, 245, 255, 0.5), inset 0 0 8px rgba(255, 43, 214, 0.25);
+}
+
+html[data-ui-mood="high"] .topbar {
+  background: linear-gradient(90deg, rgba(11, 5, 29, 0.94), rgba(22, 8, 52, 0.94));
+  border-bottom: 1px solid #00f5ff;
+  box-shadow: 0 2px 18px rgba(0, 245, 255, 0.22), 0 1px 10px rgba(255, 43, 214, 0.24);
+}
+
+html[data-ui-mood="high"] .app-title {
+  color: #ffffff;
+  text-shadow: 0 0 8px rgba(0, 245, 255, 0.85), 0 0 18px rgba(255, 43, 214, 0.55);
+}
+
+html[data-ui-mood="high"] .mode-tabs {
+  background: rgba(5, 2, 13, 0.9);
+  border-color: rgba(0, 245, 255, 0.4);
+  box-shadow: 0 0 10px rgba(0, 245, 255, 0.16);
+}
+
+html[data-ui-mood="high"] .mode-tab.active {
+  background: linear-gradient(135deg, rgba(0, 245, 255, 0.28), rgba(255, 43, 214, 0.28));
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px #00f5ff, 0 0 10px rgba(0, 245, 255, 0.45);
+  text-shadow: 0 0 6px rgba(0, 245, 255, 0.75);
+}
+
+html[data-ui-mood="high"] .panel,
+html[data-ui-mood="high"] .modal-card,
+html[data-ui-mood="high"] .coach-bubble {
+  background: linear-gradient(180deg, rgba(19, 9, 46, 0.94), rgba(11, 5, 29, 0.96));
+  border-color: rgba(0, 245, 255, 0.36);
+  box-shadow: 0 0 16px rgba(0, 245, 255, 0.12), inset 0 1px 0 rgba(255, 43, 214, 0.25);
+}
+
+html[data-ui-mood="high"] .modal-card {
+  border-color: #ff2bd6;
+  box-shadow: 0 0 28px rgba(255, 43, 214, 0.35), 0 0 48px rgba(0, 245, 255, 0.22);
+}
+
+html[data-ui-mood="high"] .panel-title {
+  text-shadow: 0 0 8px rgba(0, 245, 255, 0.45);
+}
+
+html[data-ui-mood="high"] .btn {
+  border-color: rgba(0, 245, 255, 0.42);
+  box-shadow: 0 0 6px rgba(0, 245, 255, 0.12);
+}
+html[data-ui-mood="high"] .btn:hover {
+  border-color: #ff2bd6;
+  box-shadow: 0 0 12px rgba(255, 43, 214, 0.42);
+}
+html[data-ui-mood="high"] .btn-accent {
+  background: linear-gradient(135deg, rgba(0, 245, 255, 0.26), rgba(255, 43, 214, 0.24));
+  border-color: #00f5ff;
+  color: #ffffff;
+  text-shadow: 0 0 6px rgba(0, 245, 255, 0.8);
+  box-shadow: 0 0 12px rgba(0, 245, 255, 0.38);
+}
+html[data-ui-mood="high"] .btn-accent:hover {
+  box-shadow: 0 0 18px rgba(0, 245, 255, 0.65), 0 0 24px rgba(255, 43, 214, 0.35);
+}
+html[data-ui-mood="high"] .btn-primary {
+  background: linear-gradient(135deg, rgba(57, 255, 20, 0.26), rgba(0, 245, 255, 0.18));
+  border-color: #39ff14;
+  color: #eaffea;
+  text-shadow: 0 0 6px rgba(57, 255, 20, 0.75);
+  box-shadow: 0 0 12px rgba(57, 255, 20, 0.38);
+}
+
+html[data-ui-mood="high"] .board-shell {
+  border: 2px solid #00f5ff;
+  animation: neonBoardPulse 4.2s ease-in-out infinite;
+}
+
+html[data-ui-mood="high"] .sq {
+  box-shadow: inset 0 0 0 0.5px rgba(0, 245, 255, 0.14);
+}
+html[data-ui-mood="high"] .coord-rank,
+html[data-ui-mood="high"] .coord-file {
+  color: rgba(0, 245, 255, 0.82);
+  text-shadow: 0 0 4px rgba(0, 245, 255, 0.6);
+}
+
+html[data-ui-mood="high"] .piece-svg.piece-w {
+  filter: drop-shadow(0 0 4px rgba(0, 245, 255, 0.82)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+}
+html[data-ui-mood="high"] .piece-svg.piece-b {
+  filter: drop-shadow(0 0 5px rgba(255, 43, 214, 0.88)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9));
+}
+
+html[data-ui-mood="high"] .legal-dot {
+  background: #00f5ff;
+  box-shadow: 0 0 10px #00f5ff, 0 0 18px rgba(0, 245, 255, 0.7);
+}
+html[data-ui-mood="high"] .legal-ring {
+  border-color: #ff2bd6;
+  box-shadow: 0 0 10px #ff2bd6, inset 0 0 8px rgba(255, 43, 214, 0.55);
+}
+
+html[data-ui-mood="high"] .vert-eval-bar {
+  background: linear-gradient(180deg, #ffffff 0%, #9ffbff 100%);
+  border-color: #00f5ff;
+  box-shadow: 0 0 12px rgba(0, 245, 255, 0.42);
+}
+html[data-ui-mood="high"] .vert-eval-black {
+  background: linear-gradient(180deg, #16052c 0%, #070211 100%);
+}
+
+html[data-ui-mood="high"] .pv-row,
+html[data-ui-mood="high"] .sub-controls-bar,
+html[data-ui-mood="high"] .engine-item,
+html[data-ui-mood="high"] .radio-card {
+  border-color: rgba(0, 245, 255, 0.30);
+}
+html[data-ui-mood="high"] .pv-row:hover,
+html[data-ui-mood="high"] .engine-item.active {
+  border-color: #ff2bd6;
+  box-shadow: 0 0 12px rgba(255, 43, 214, 0.3);
+}
+html[data-ui-mood="high"] .mat-adv-pill {
+  border-color: #39ff14;
+  color: #39ff14;
+  box-shadow: 0 0 8px rgba(57, 255, 20, 0.3);
+}
+html[data-ui-mood="high"] .ws-indicator.ok {
+  background: #39ff14;
+  box-shadow: 0 0 10px #39ff14;
+}
+html[data-ui-mood="high"] .toast {
+  border-color: #00f5ff;
+  box-shadow: 0 0 18px rgba(0, 245, 255, 0.55), 0 0 24px rgba(255, 43, 214, 0.35);
+}
+

@@ -72,8 +72,20 @@
     editorBrush: null,
     savedPlaySession: null,
     savedEveSession: null,
+    uiMood: (() => { try { return localStorage.getItem("cs_ui_mood") === "high" ? "high" : "normal"; } catch { return "normal"; } })(),
     classifyEpoch: 0
   };
+
+  function applyUiMood(mood) {
+    const val = mood === "high" ? "high" : "normal";
+    state.uiMood = val;
+    if (val === "high") document.documentElement.dataset.uiMood = "high";
+    else delete document.documentElement.dataset.uiMood;
+    try { localStorage.setItem("cs_ui_mood", val); } catch {}
+    if ($("radioMoodNormal")) $("radioMoodNormal").checked = (val === "normal");
+    if ($("radioMoodHigh")) $("radioMoodHigh").checked = (val === "high");
+  }
+  applyUiMood(state.uiMood);
 
   function shouldShowMoveSymbols() {
     if (state.view === "analysis") return true;
@@ -3129,11 +3141,23 @@
     if ($("chkSettingSound") && window.ChessSounds) {
       $("chkSettingSound").checked = !window.ChessSounds.muted;
     }
+    applyUiMood(settings.ui_mood || state.uiMood || "normal");
     $("settingsModalTitle").textContent = isFirstRun
       ? "Welcome — Choose Your Default Startup Screen"
       : "Settings & Preferences";
     $("settingsModal").classList.remove("hidden");
   }
+
+  ["radioMoodNormal", "radioMoodHigh"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("change", () => {
+      if (!el.checked) return;
+      applyUiMood(el.value);
+      apiPost("/api/settings", { ui_mood: state.uiMood }).catch(() => {});
+      showToast(state.uiMood === "high" ? "Flashy Neon ON ⚡" : "Normal UI restored");
+    });
+  });
 
   if ($("chkSettingSound")) {
     $("chkSettingSound").addEventListener("change", (e) => {
@@ -3163,10 +3187,13 @@
   $("btnSaveSettings").addEventListener("click", async () => {
     const mode = $("radioStartupFixed").checked ? "fixed" : "resume";
     const page = $("startupPageSelect").value || "play";
+    const mood = $("radioMoodHigh") && $("radioMoodHigh").checked ? "high" : "normal";
+    applyUiMood(mood);
     await apiPost("/api/settings", {
       startup_mode: mode,
       startup_page: page,
-      last_page: state.view
+      last_page: state.view,
+      ui_mood: mood
     });
     $("settingsModal").classList.add("hidden");
     showToast(mode === "resume" ? "Startup: Resume last visited screen" : `Startup: Always open ${page}`);
@@ -3176,6 +3203,7 @@
   (async () => {
     connectWebSocket();
     const [st, settings] = await Promise.all([apiGet("/api/state"), apiGet("/api/settings")]);
+    applyUiMood(settings.ui_mood || state.uiMood || "normal");
     $("openingsCountLabel").textContent = `${st.openings_count || 0} ECO openings indexed`;
     if (st.engines_dir) {
       $("enginesStorageNote").textContent = `Saved into ${st.engines_dir} (never your Downloads folder)`;

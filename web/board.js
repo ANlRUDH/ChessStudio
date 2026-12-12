@@ -938,7 +938,7 @@
             const key = pieceKeyFromChar(pieceChar);
             const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
             svg.setAttribute("viewBox", "0 0 45 45");
-            svg.classList.add("piece-svg");
+            svg.classList.add("piece-svg", key && key[0] === "w" ? "piece-w" : "piece-b");
             svg.innerHTML = PIECE_SVGS[key] || "";
             sqEl.appendChild(svg);
           }
