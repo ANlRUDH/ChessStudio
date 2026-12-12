@@ -636,72 +636,69 @@
   </div>
 
   <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
-    <div class="modal-card">
+    <div class="modal-card modal-compact">
       <div class="panel-head">
-        <div class="inline-eng-label" style="gap:10px;">
+        <div class="inline-eng-label" style="gap:9px;">
           <img src="/app-icon.png" class="modal-app-icon" alt="">
           <div>
-            <div class="panel-title" id="settingsModalTitle">Startup Screen Preference</div>
-            <div class="panel-sub" id="settingsModalSub">Choose where Chess Studio opens when you launch it (editable anytime in Settings)</div>
+            <div class="panel-title" id="settingsModalTitle">Settings</div>
+            <div class="panel-sub" id="settingsModalSub">Startup screen, sound, and theme</div>
           </div>
         </div>
         <button class="btn btn-xs btn-ghost" id="btnCloseSettings">Close</button>
       </div>
 
-      <div class="settings-options">
-        <label class="radio-card">
-          <input type="radio" name="startupMode" value="resume" id="radioStartupResume">
-          <div>
-            <div class="radio-title">Resume where I left off</div>
-            <div class="radio-sub">Automatically reopen the last screen you were using before closing</div>
+      <div class="settings-sections">
+        <div class="settings-group">
+          <div class="settings-group-label">Startup</div>
+          <div class="setting-seg-row" role="radiogroup" aria-label="Startup Screen">
+            <label class="setting-pill">
+              <input type="radio" name="startupMode" value="resume" id="radioStartupResume">
+              <span>Resume last</span>
+            </label>
+            <label class="setting-pill">
+              <input type="radio" name="startupMode" value="fixed" id="radioStartupFixed">
+              <span>Open page</span>
+            </label>
           </div>
-        </label>
-
-        <label class="radio-card">
-          <input type="radio" name="startupMode" value="fixed" id="radioStartupFixed">
-          <div style="flex:1;">
-            <div class="radio-title">Always open a specific page</div>
-            <div class="radio-sub">Start directly on your chosen workspace screen</div>
-            <select id="startupPageSelect" class="select-full" style="margin-top:6px;">
-              <option value="play" selected>Me vs Engine (Play Bot)</option>
+          <div class="setting-row setting-row-flush">
+            <label class="setting-label" for="startupPageSelect">Default page</label>
+            <select id="startupPageSelect" class="select-sm setting-select">
+              <option value="play" selected>Me vs Engine</option>
               <option value="analysis">Analysis Studio</option>
-              <option value="mygames">My Games Database</option>
+              <option value="mygames">My Games</option>
               <option value="eve">Engine vs Engine</option>
-              <option value="openings">Openings Explorer</option>
-              <option value="endgames">Endgame Drills</option>
+              <option value="openings">Openings</option>
+              <option value="endgames">Endgames</option>
               <option value="engines">Engines &amp; Models</option>
             </select>
           </div>
-        </label>
+        </div>
 
-        <label class="radio-card">
-          <input type="checkbox" id="chkSettingSound" checked>
-          <div>
-            <div class="radio-title">Sound Effects</div>
-            <div class="radio-sub">Play wooden piece clicks, captures, castling, and check sounds</div>
-          </div>
-        </label>
-
-        <div class="radio-card mood-setting-card">
-          <div style="flex:1;">
-            <div class="radio-title">How are you?</div>
-            <div class="radio-sub">Normal stays clean &amp; calm. High cranks up full flashy neon!</div>
-            <div class="mood-choice-row" role="radiogroup" aria-label="How are you?">
-              <label class="mood-pill">
+        <div class="settings-group">
+          <div class="settings-group-label">Interface</div>
+          <div class="setting-row">
+            <span class="setting-label">How are you?</span>
+            <div class="setting-seg-inline" role="radiogroup" aria-label="How are you?">
+              <label class="setting-pill setting-pill-sm">
                 <input type="radio" name="uiMood" value="normal" id="radioMoodNormal" checked>
-                <span>a) Normal</span>
+                <span>Normal</span>
               </label>
-              <label class="mood-pill mood-pill-high">
+              <label class="setting-pill setting-pill-sm mood-pill-high">
                 <input type="radio" name="uiMood" value="high" id="radioMoodHigh">
-                <span>b) High ⚡</span>
+                <span>High ⚡</span>
               </label>
             </div>
           </div>
+          <label class="setting-row setting-row-check">
+            <span class="setting-label">Sound effects</span>
+            <input type="checkbox" class="setting-switch" id="chkSettingSound" checked>
+          </label>
         </div>
       </div>
 
       <div class="btn-row" style="justify-content:flex-end;">
-        <button class="btn btn-accent btn-sm" id="btnSaveSettings">Save Preference</button>
+        <button class="btn btn-accent btn-sm" id="btnSaveSettings">Save</button>
       </div>
     </div>
   </div>

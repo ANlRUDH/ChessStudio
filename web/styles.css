@@ -1488,36 +1488,115 @@ input, textarea, select {
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
 }
 
-.settings-options {
+.modal-compact {
+  width: min(390px, 92vw);
+  padding: 13px 14px;
+  gap: 10px;
+}
+
+.settings-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.settings-group {
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.radio-card {
+.settings-group-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.setting-seg-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.setting-seg-inline {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.setting-pill {
+  position: relative;
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  background: var(--bg-1);
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  cursor: pointer;
-}
-.radio-card:hover { border-color: var(--border-hi); }
-.radio-card input[type="radio"] {
-  margin-top: 3px;
-  accent-color: var(--accent);
-}
-.radio-title {
+  background: var(--bg-0);
+  color: var(--text-1);
+  font-size: 12px;
   font-weight: 600;
-  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, color 0.14s, box-shadow 0.14s;
+}
+.setting-pill-sm {
+  padding: 4px 10px;
+  font-size: 11.5px;
+}
+.setting-pill input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.setting-pill:hover {
+  border-color: var(--border-hi);
   color: var(--text-0);
 }
-.radio-sub {
-  font-size: 11px;
-  color: var(--text-2);
-  margin-top: 2px;
+.setting-pill:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  color: var(--text-0);
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 28px;
+}
+.setting-row + .setting-row {
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
+}
+.setting-row-flush {
+  padding-top: 2px;
+}
+.setting-row-check {
+  cursor: pointer;
+}
+.setting-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-0);
+}
+.setting-select {
+  min-width: 150px;
+  max-width: 185px;
+}
+.setting-switch {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 /* Engine Button Sliding Translucent Download Bar */
@@ -2023,41 +2102,7 @@ input, textarea, select {
   pointer-events: none;
 }
 
-/* Settings: How are you? (Normal vs High Neon) */
-.mood-setting-card { cursor: default; }
-.mood-choice-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-top: 8px;
-}
-.mood-pill {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--bg-0);
-  color: var(--text-1);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: border-color 0.14s, background 0.14s, box-shadow 0.14s, color 0.14s;
-}
-.mood-pill:hover {
-  border-color: var(--border-hi);
-  color: var(--text-0);
-}
-.mood-pill input[type="radio"] {
-  margin: 0;
-  accent-color: var(--accent);
-}
-.mood-pill:has(input:checked) {
-  border-color: var(--accent);
-  background: var(--accent-dim);
-  color: var(--text-0);
-}
+/* Neon active badge for "High" pill */
 .mood-pill-high:has(input:checked) {
   border-color: #ff2bd6;
   background: linear-gradient(135deg, rgba(0, 245, 255, 0.22), rgba(255, 43, 214, 0.24));
@@ -2251,7 +2296,7 @@ html[data-ui-mood="high"] .vert-eval-black {
 html[data-ui-mood="high"] .pv-row,
 html[data-ui-mood="high"] .sub-controls-bar,
 html[data-ui-mood="high"] .engine-item,
-html[data-ui-mood="high"] .radio-card {
+html[data-ui-mood="high"] .settings-group {
   border-color: rgba(0, 245, 255, 0.30);
 }
 html[data-ui-mood="high"] .pv-row:hover,
