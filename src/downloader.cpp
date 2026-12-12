@@ -1,13 +1,26 @@
 #include "downloader.hpp"
 #include "embedded.hpp"
+#include "platform.hpp"
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include "archive.hpp"
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +32,10 @@ namespace fs = std::filesystem;
 namespace cs {
 
 namespace {
+
+#ifndef _WIN32
+inline void Sleep(unsigned ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+#endif
 
 std::string sanitize_filename(const std::string& name) {
     std::string base = fs::path(name).filename().string();
@@ -39,6 +56,7 @@ std::string to_lower_copy(std::string s) {
     return s;
 }
 
+#ifdef _WIN32
 bool run_cmd_capture(const std::string& cmd_line, std::string& output) {
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
@@ -161,6 +179,308 @@ std::string find_first_exe(const fs::path& dir, const std::string& prefer_substr
         }
     }
     return fallback;
+}
+#else
+// ---------------------------------------------------------------------------
+// POSIX (Android / Linux) equivalents of the Win32 helpers above.
+// ---------------------------------------------------------------------------
+
+// Runs argv[0] with arguments, capturing stdout+stderr. Returns true on exit code 0.
+bool run_argv_capture(const std::vector<std::string>& args, std::string& output) {
+    if (args.empty()) return false;
+    std::vector<std::string> owned = args;
+    std::vector<char*> argv;
+    for (auto& a : owned) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    long max_fd = ::sysconf(_SC_OPEN_MAX);
+    if (max_fd <= 0 || max_fd > 65536) max_fd = 65536;
+
+    int out_pipe[2] = {-1, -1};
+    if (::pipe2(out_pipe, O_CLOEXEC) != 0) return false;
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        return false;
+    }
+    if (pid == 0) {
+        int devnull = ::open("/dev/null", O_RDONLY);
+        if (devnull >= 0) ::dup2(devnull, STDIN_FILENO);
+        ::dup2(out_pipe[1], STDOUT_FILENO);
+        ::dup2(out_pipe[1], STDERR_FILENO);
+        for (long fd = 3; fd < max_fd; ++fd) ::close(static_cast<int>(fd));
+        ::signal(SIGPIPE, SIG_DFL);
+        ::execvp(argv[0], argv.data());
+        ::_exit(127);
+    }
+    ::close(out_pipe[1]);
+    output.clear();
+    char buf[4096];
+    while (true) {
+        ssize_t rd = ::read(out_pipe[0], buf, sizeof(buf));
+        if (rd > 0) {
+            output.append(buf, static_cast<size_t>(rd));
+            continue;
+        }
+        if (rd < 0 && errno == EINTR) continue;
+        break;
+    }
+    ::close(out_pipe[0]);
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// Android routes HTTPS through java.net.HttpURLConnection (platform_config hooks);
+// desktop POSIX builds use the curl command line exactly like the Windows build.
+bool curl_get_text(const std::string& url, std::string& out) {
+    const PlatformConfig& pc = platform_config();
+    if (pc.http_get_text) return pc.http_get_text(url, out);
+    return run_argv_capture({"curl", "-fsSL", "--retry", "2", "--connect-timeout", "15",
+                             "-H", "User-Agent: chess-studio", url}, out);
+}
+
+bool curl_download_with_progress(const std::string& url,
+                                 const std::string& dest_path,
+                                 uint64_t expected_bytes,
+                                 const std::function<void(int pct, uint64_t done_bytes)>& on_prog) {
+    std::error_code ec;
+    std::string part_path = dest_path + ".part";
+    fs::remove(part_path, ec);
+
+    // Same progress model as the Windows build: poll the growing .part file.
+    std::atomic<bool> done{false};
+    std::thread poller([&]() {
+        std::error_code pec;
+        while (!done.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            if (done.load()) break;
+            if (fs::exists(part_path, pec)) {
+                uint64_t sz = fs::file_size(part_path, pec);
+                if (!pec && sz > 0) {
+                    int pct = expected_bytes > 0
+                        ? static_cast<int>(std::clamp<uint64_t>((sz * 98) / expected_bytes, 2, 98))
+                        : 15;
+                    if (on_prog) on_prog(pct, sz);
+                }
+            }
+        }
+    });
+
+    bool ok = false;
+    const PlatformConfig& pc = platform_config();
+    if (pc.http_download) {
+        ok = pc.http_download(url, part_path);
+    } else {
+        std::string ignored;
+        ok = run_argv_capture({"curl", "-fsSL", "--retry", "2", "--connect-timeout", "15",
+                               "-H", "User-Agent: chess-studio", url, "-o", part_path}, ignored);
+    }
+    done.store(true);
+    poller.join();
+
+    if (!ok || !fs::exists(part_path, ec)) {
+        fs::remove(part_path, ec);
+        return false;
+    }
+
+    fs::remove(dest_path, ec);
+    fs::rename(part_path, dest_path, ec);
+    if (ec) {
+        fs::copy_file(part_path, dest_path, fs::copy_options::overwrite_existing, ec);
+        fs::remove(part_path, ec);
+        if (ec) return false;
+    }
+    return true;
+}
+
+// Unpacks .zip/.apk as well as .tar/.tar.gz (Stockfish publishes Android builds as tar).
+bool extract_zip(const std::string& archive_path, const std::string& dest_dir) {
+    std::error_code ec;
+    fs::create_directories(dest_dir, ec);
+    std::string low = to_lower_copy(archive_path);
+    if (low.ends_with(".tar") || low.ends_with(".tar.gz") || low.ends_with(".tgz")) {
+        return archive::tar_extract_all(archive_path, dest_dir);
+    }
+    return archive::zip_extract_all(archive_path, dest_dir);
+}
+
+void make_executable(const std::string& path) {
+    ::chmod(path.c_str(), 0755);
+}
+
+// POSIX executables have no extension: look for ELF files instead of *.exe.
+std::string find_first_exe(const fs::path& dir, const std::string& prefer_substr) {
+    std::error_code ec;
+    std::string fallback;
+    for (const auto& entry : fs::recursive_directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file()) continue;
+        std::string s = entry.path().string();
+        std::string ext = to_lower_copy(entry.path().extension().string());
+        if (ext == ".nnue" || ext == ".gz" || ext == ".pb" || ext == ".txt" || ext == ".md") continue;
+        if (!read_elf_info(s).is_elf) continue;
+        if (!prefer_substr.empty() && to_lower_copy(entry.path().filename().string()).find(prefer_substr) != std::string::npos) {
+            make_executable(s);
+            return s;
+        }
+        if (fallback.empty()) fallback = s;
+    }
+    if (!fallback.empty()) make_executable(fallback);
+    return fallback;
+}
+
+bool is_android() { return platform_config().android_sdk > 0; }
+
+// Engines packaged in the APK (android/app/build.gradle.kts copies them into
+// jniLibs as lib<name>.so so Android extracts them to nativeLibraryDir).
+std::string bundled_engine_path(const std::string& lib_name) {
+    const PlatformConfig& pc = platform_config();
+    if (pc.native_lib_dir.empty()) return "";
+    fs::path p = fs::path(pc.native_lib_dir) / lib_name;
+    std::error_code ec;
+    return fs::exists(p, ec) ? p.string() : "";
+}
+
+// Human readable name of the build flavour this platform needs.
+std::string platform_asset_label() {
+    const PlatformConfig& pc = platform_config();
+    if (is_android()) return "Android " + (pc.abi.empty() ? std::string("ARM64") : pc.abi);
+#if defined(__APPLE__)
+    return "macOS";
+#else
+    return "Linux x86-64";
+#endif
+}
+
+// Stockfish release assets: Android tarballs are named stockfish-android-<arch>.tar
+// (armv8-dotprod, armv8, armv7-neon, armv7 in Stockfish 17/18; newer dev builds use
+// arm64-universal). Returns -1 when the asset does not fit this device, otherwise a
+// rank where 0 is the best match.
+int stockfish_asset_rank(const std::string& low) {
+    bool archive = low.ends_with(".tar") || low.ends_with(".tar.gz") || low.ends_with(".zip");
+    if (!archive) return -1;
+    if (is_android()) {
+        if (low.find("android") == std::string::npos) return -1;
+        const PlatformConfig& pc = platform_config();
+        std::vector<std::string> prefs;
+        if (pc.abi == "arm64-v8a") {
+            if (pc.cpu_dotprod) prefs = {"armv8-dotprod", "arm64-universal", "armv8"};
+            else prefs = {"arm64-universal", "armv8"};
+        } else if (pc.abi == "armeabi-v7a") {
+            prefs = {"armv7-neon", "armv7"};
+        }
+        for (size_t i = 0; i < prefs.size(); ++i) {
+            if (low.find("-" + prefs[i] + ".") != std::string::npos) return static_cast<int>(i);
+        }
+        return -1;
+    }
+    bool os_ok = low.find("linux") != std::string::npos || low.find("ubuntu") != std::string::npos;
+    bool arch_ok = low.find("x86-64") != std::string::npos;
+    if (!os_ok || !arch_ok) return -1;
+    return (low.find("avx2") != std::string::npos) ? 0 : 1;
+}
+
+// Caissa / Obsidian / Berserk: none of them publish Android builds today, but the
+// latest release is still checked so a future Android/ARM64 asset is picked up.
+bool generic_engine_asset_matches(const std::string& low) {
+    if (low.ends_with(".exe") || low.ends_with(".sha256") || low.ends_with(".md5")) return false;
+    if (is_android()) {
+        if (low.find("android") == std::string::npos) return false;
+        const std::string& abi = platform_config().abi;
+        if (abi == "armeabi-v7a") {
+            return low.find("armv7") != std::string::npos || low.find("arm32") != std::string::npos || low.find("armeabi") != std::string::npos;
+        }
+        return low.find("arm64") != std::string::npos || low.find("aarch64") != std::string::npos || low.find("armv8") != std::string::npos;
+    }
+    bool os_ok = low.find("linux") != std::string::npos || low.find("ubuntu") != std::string::npos;
+    return os_ok && (low.find("x86-64") != std::string::npos || low.find("x86_64") != std::string::npos || low.find("amd64") != std::string::npos);
+}
+
+// Lc0 ships its official Android build as an Open-Exchange engine APK whose
+// lib/<abi>/liblc0.so is the (dynamically linked, NDK-built) lc0 executable.
+bool extract_lc0_from_apk(const std::string& apk_path, const std::string& lc0_dir, std::string& out_exe) {
+    std::vector<std::string> names = archive::zip_list(apk_path);
+    const std::string& abi = platform_config().abi;
+    std::vector<std::string> abis;
+    if (!abi.empty()) abis.push_back(abi);
+    if (abi == "arm64-v8a") abis.push_back("armeabi-v7a");
+    if (abi == "x86_64") abis.push_back("x86");
+    if (abis.empty()) abis = {"arm64-v8a", "armeabi-v7a"};
+
+    for (const auto& a : abis) {
+        const std::string prefix = "lib/" + a + "/";
+        std::string engine_entry;
+        std::vector<std::string> libs;
+        for (const auto& n : names) {
+            if (n.rfind(prefix, 0) != 0 || !n.ends_with(".so")) continue;
+            libs.push_back(n);
+            if (engine_entry.empty() && to_lower_copy(n).find("lc0") != std::string::npos) engine_entry = n;
+        }
+        if (engine_entry.empty()) continue;
+        std::string exe = (fs::path(lc0_dir) / "lc0").string();
+        if (!archive::zip_extract_entry(apk_path, engine_entry, exe)) return false;
+        make_executable(exe);
+        // Extract any companion shared libraries next to it (LD_LIBRARY_PATH points there).
+        for (const auto& lib : libs) {
+            if (lib == engine_entry) continue;
+            archive::zip_extract_entry(apk_path, lib, (fs::path(lc0_dir) / fs::path(lib).filename()).string());
+        }
+        out_exe = exe;
+        return true;
+    }
+    return false;
+}
+
+// Resolves Chess Studio's dynamically-linked PIE Android build for the active
+// ABI from the app's release (with direct tag fallback if GitHub API throttles).
+bool find_chessstudio_android_pie_asset(const std::string& prefix,
+                                        uint64_t fallback_size,
+                                        std::string& out_url,
+                                        std::string& out_name,
+                                        uint64_t& out_size) {
+    const std::string& abi = platform_config().abi;
+    std::string rel_json;
+    if (curl_get_text("https://api.github.com/repos/ANlRUDH/ChessStudio/releases/latest", rel_json)) {
+        try {
+            JsonValue rel = parse_json(rel_json);
+            for (const auto& a : rel["assets"].as_array()) {
+                std::string nm = a["name"].as_string();
+                std::string low = to_lower_copy(nm);
+                if (low.find(prefix + "-android") == std::string::npos ||
+                    low.find("-pie.") == std::string::npos) {
+                    continue;
+                }
+                bool abi_ok = (abi == "arm64-v8a")
+                    ? (low.find("arm64") != std::string::npos || low.find("armv8") != std::string::npos)
+                    : (low.find(to_lower_copy(abi)) != std::string::npos);
+                if (abi_ok) {
+                    out_url = a["browser_download_url"].as_string();
+                    out_name = nm;
+                    out_size = static_cast<uint64_t>(a["size"].as_double(0));
+                    return true;
+                }
+            }
+        } catch (...) {
+        }
+    }
+    if (abi == "arm64-v8a") {
+        std::string slug = (prefix == "stockfish19") ? "stockfish19" : prefix;
+        out_name = slug + "-android-arm64-pie.zip";
+        out_url = "https://github.com/ANlRUDH/ChessStudio/releases/download/v1.0.0/" + out_name;
+        out_size = fallback_size;
+        return true;
+    }
+    return false;
+}
+#endif
+
+std::string engines_subdir_label(const std::string& folder) {
+#ifdef _WIN32
+    return "engines\\" + folder;
+#else
+    return "engines/" + folder;
+#endif
 }
 
 }  // namespace
@@ -379,7 +699,11 @@ std::string EngineRegistry::find_lc0_exe_locked() const {
             if (fs::exists(e.exe_path)) return e.exe_path;
         }
     }
+#ifdef _WIN32
     fs::path def_lc0 = fs::path(base_dir_) / "lc0" / "lc0.exe";
+#else
+    fs::path def_lc0 = fs::path(base_dir_) / "lc0" / "lc0";
+#endif
     if (fs::exists(def_lc0)) return def_lc0.string();
     return "";
 }
@@ -393,6 +717,17 @@ bool EngineRegistry::register_local_file(const std::string& file_path, std::stri
     }
 
     std::string ext = to_lower_copy(p.extension().string());
+#ifndef _WIN32
+    // Android's file picker can hand over files without their original extension:
+    // recognise gzip-compressed Lc0/Maia weights by their magic bytes too.
+    bool gzip_magic = false;
+    if (std::ifstream probe(p, std::ios::binary); probe) {
+        unsigned char m[2] = {0, 0};
+        probe.read(reinterpret_cast<char*>(m), 2);
+        gzip_magic = probe.gcount() == 2 && m[0] == 0x1f && m[1] == 0x8b;
+    }
+    if (gzip_magic && ext != ".gz" && ext != ".pb") ext = ".gz";
+#endif
     if (ext == ".gz" || ext == ".pb") {
         std::string lc0_exe;
         {
@@ -409,10 +744,28 @@ bool EngineRegistry::register_local_file(const std::string& file_path, std::stri
         return true;
     }
 
+#ifdef _WIN32
     if (ext != ".exe") {
         out_error = "Unsupported file type. Drop a UCI .exe engine or a .pb.gz Lc0/Maia weights file.";
         return false;
     }
+#else
+    // POSIX engines have no extension; accept any ELF executable for this device.
+    if (!read_elf_info(p.string()).is_elf) {
+        out_error = "Unsupported file type. Add an Android/Linux UCI engine binary or a .pb.gz Lc0/Maia weights file.";
+        return false;
+    }
+    make_executable(p.string());
+    {
+        std::error_code abs_ec;
+        std::string abs_path = fs::absolute(p, abs_ec).string();
+        std::string problem = engine_exec_problem(abs_ec ? p.string() : abs_path);
+        if (!problem.empty()) {
+            out_error = problem;
+            return false;
+        }
+    }
+#endif
 
     EngineSpec spec = probe_uci_engine(p.string());
     if (spec.name.empty()) {
@@ -487,15 +840,36 @@ void EngineRegistry::start_download(const std::string& preset_id,
         };
 
         if (preset_id == "stockfish-latest") {
+#ifndef _WIN32
+            // Android: official Stockfish Android builds are statically linked, and
+            // Android 10+ only runs such binaries from inside the APK. The app build
+            // therefore packages Stockfish (lib/<abi>/libstockfish.so); use it.
+            std::string bundled = bundled_engine_path("libstockfish.so");
+            if (!bundled.empty()) {
+                emit(true, preset_id, 50, "Loading Stockfish packaged with the app...", false);
+                std::string problem = engine_exec_problem(bundled);
+                if (!problem.empty()) {
+                    finish(false, problem);
+                    return;
+                }
+                EngineSpec spec = probe_uci_engine(bundled);
+                spec.active = true;
+                EngineSpec saved = add_or_update(std::move(spec));
+                finish(true, saved.name + " (packaged with the app) loaded.");
+                return;
+            }
+#endif
+            std::string asset_url;
+            std::string asset_name;
+            uint64_t asset_size = 0;
+            bool need_external_nnue = false;
+#ifdef _WIN32
             emit(true, preset_id, 4, "Querying latest Stockfish release...", false);
             std::string rel_json;
             if (!curl_get_text("https://api.github.com/repos/official-stockfish/Stockfish/releases/latest", rel_json)) {
                 finish(false, "Failed to reach GitHub releases API.");
                 return;
             }
-            std::string asset_url;
-            std::string asset_name;
-            uint64_t asset_size = 0;
             try {
                 JsonValue rel = parse_json(rel_json);
                 for (const auto& a : rel["assets"].as_array()) {
@@ -512,8 +886,48 @@ void EngineRegistry::start_download(const std::string& preset_id,
                 }
             } catch (...) {
             }
+#else
+            if (is_android()) {
+                // Prefer Chess Studio's dynamically-linked PIE Android build so
+                // /system/bin/linker64 can execute it on Android 10+ (targetSdk 36).
+                emit(true, preset_id, 4, "Querying Android Stockfish 19 release...", false);
+                need_external_nnue = find_chessstudio_android_pie_asset(
+                    "stockfish19", 470789ULL, asset_url, asset_name, asset_size);
+                if (!need_external_nnue) {
+                    need_external_nnue = find_chessstudio_android_pie_asset(
+                        "stockfish", 444999ULL, asset_url, asset_name, asset_size);
+                }
+            }
             if (asset_url.empty()) {
+                emit(true, preset_id, 4, "Querying latest Stockfish release...", false);
+                std::string rel_json;
+                if (!curl_get_text("https://api.github.com/repos/official-stockfish/Stockfish/releases/latest", rel_json)) {
+                    finish(false, "Failed to reach GitHub releases API.");
+                    return;
+                }
+                try {
+                    JsonValue rel = parse_json(rel_json);
+                    int best_rank = -1;
+                    for (const auto& a : rel["assets"].as_array()) {
+                        std::string nm = a["name"].as_string();
+                        int rank = stockfish_asset_rank(to_lower_copy(nm));
+                        if (rank >= 0 && (best_rank < 0 || rank < best_rank)) {
+                            best_rank = rank;
+                            asset_url = a["browser_download_url"].as_string();
+                            asset_name = nm;
+                            asset_size = static_cast<uint64_t>(a["size"].as_double(0));
+                        }
+                    }
+                } catch (...) {
+                }
+            }
+#endif
+            if (asset_url.empty()) {
+#ifdef _WIN32
                 finish(false, "Could not locate Windows x86-64 Stockfish asset.");
+#else
+                finish(false, "Could not locate a Stockfish asset for " + platform_asset_label() + ".");
+#endif
                 return;
             }
 
@@ -524,14 +938,15 @@ void EngineRegistry::start_download(const std::string& preset_id,
 
             emit(true, preset_id, 6, "Downloading " + asset_name + "...", false);
             bool dl_ok = curl_download_with_progress(asset_url, zip_path.string(), asset_size, [&](int pct, uint64_t done) {
-                emit(true, preset_id, pct, "Downloading " + asset_name + " (" + fmt_mib(done) + " / " + fmt_mib(asset_size) + ")...", false);
+                int scaled = need_external_nnue ? (6 + (pct * 12) / 100) : pct;
+                emit(true, preset_id, scaled, "Downloading " + asset_name + " (" + fmt_mib(done) + " / " + fmt_mib(asset_size) + ")...", false);
             });
             if (!dl_ok) {
                 finish(false, "Download failed.");
                 return;
             }
 
-            emit(true, preset_id, 98, "Extracting Stockfish...", false);
+            emit(true, preset_id, need_external_nnue ? 19 : 98, "Extracting Stockfish...", false);
             if (!extract_zip(zip_path.string(), sf_dir.string())) {
                 finish(false, "Extraction failed.");
                 return;
@@ -543,11 +958,51 @@ void EngineRegistry::start_download(const std::string& preset_id,
                 finish(false, "No Stockfish executable found after extraction.");
                 return;
             }
+#ifndef _WIN32
+            {
+                std::string problem = engine_exec_problem(exe);
+                if (!problem.empty()) {
+                    finish(false, problem);
+                    return;
+                }
+            }
+            if (need_external_nnue) {
+                struct NnueNet { const char* name; uint64_t bytes; int pct_base; int pct_span; };
+                std::vector<NnueNet> nets;
+                if (to_lower_copy(asset_name).find("stockfish19") != std::string::npos) {
+                    nets.push_back({"nn-1a298aa575a0.nnue", 98511183ULL, 20, 78});
+                } else {
+                    nets.push_back({"nn-c288c895ea92.nnue", 74000000ULL, 20, 70});
+                    nets.push_back({"nn-37f18f62d772.nnue", 3600000ULL, 90, 8});
+                }
+                fs::path nn_dir = fs::path(exe).parent_path();
+                for (const auto& net : nets) {
+                    fs::path net_path = nn_dir / net.name;
+                    if (fs::exists(net_path, ec) && fs::file_size(net_path, ec) > 1000000ULL) continue;
+                    std::string u1 = std::string("https://tests.stockfishchess.org/api/nn/") + net.name;
+                    std::string u2 = std::string("https://github.com/official-stockfish/networks/raw/master/") + net.name;
+                    auto prog = [&](int pct, uint64_t done) {
+                        int scaled = net.pct_base + (pct * net.pct_span) / 100;
+                        emit(true, preset_id, scaled, std::string("Downloading ") + net.name + " (" + fmt_mib(done) + ")...", false);
+                    };
+                    if (!curl_download_with_progress(u1, net_path.string(), net.bytes, prog) &&
+                        !curl_download_with_progress(u2, net_path.string(), net.bytes, prog)) {
+                        finish(false, std::string("Failed to download Stockfish NNUE network ") + net.name + ".");
+                        return;
+                    }
+                }
+            }
+#endif
 
+            emit(true, preset_id, 99, "Verifying Stockfish UCI...", false);
             EngineSpec spec = probe_uci_engine(exe);
+            if (spec.name.empty()) {
+                finish(false, "Stockfish executable did not respond to UCI handshake.");
+                return;
+            }
             spec.active = true;
             add_or_update(std::move(spec));
-            finish(true, "Stockfish installed to engines\\stockfish and loaded.");
+            finish(true, "Stockfish installed to " + engines_subdir_label("stockfish") + " and loaded.");
             return;
         }
 
@@ -571,42 +1026,76 @@ void EngineRegistry::start_download(const std::string& preset_id,
             }
 
             emit(true, preset_id, 4, "Querying latest " + label + " release...", false);
-            std::string rel_json;
-            if (!curl_get_text("https://api.github.com/repos/" + repo + "/releases/latest", rel_json)) {
-                finish(false, "Failed to reach GitHub releases API for " + label + ".");
-                return;
-            }
             std::string asset_url, asset_name;
             uint64_t asset_size = 0;
-            try {
-                JsonValue rel = parse_json(rel_json);
-                for (const auto& a : rel["assets"].as_array()) {
-                    std::string nm = a["name"].as_string();
-                    std::string low = to_lower_copy(nm);
-                    if (low.ends_with(".exe") && low.find(target_substr) != std::string::npos &&
-                        low.find("pext") == std::string::npos && low.find("bmi2") == std::string::npos) {
-                        asset_url = a["browser_download_url"].as_string();
-                        asset_name = nm;
-                        asset_size = static_cast<uint64_t>(a["size"].as_double(0));
-                        break;
-                    }
+            bool need_caissa_net = false;
+#ifndef _WIN32
+            if (is_android() && (preset_id == "caissa-latest" || preset_id == "berserk-latest")) {
+                uint64_t fallback_sz = (preset_id == "caissa-latest") ? 174952ULL : 28475660ULL;
+                if (find_chessstudio_android_pie_asset(folder, fallback_sz, asset_url, asset_name, asset_size)) {
+                    need_caissa_net = (preset_id == "caissa-latest");
                 }
-                if (asset_url.empty()) {
+            }
+#endif
+            if (asset_url.empty()) {
+                std::string rel_json;
+                if (!curl_get_text("https://api.github.com/repos/" + repo + "/releases/latest", rel_json)) {
+                    finish(false, "Failed to reach GitHub releases API for " + label + ".");
+                    return;
+                }
+                try {
+                    JsonValue rel = parse_json(rel_json);
+#ifdef _WIN32
                     for (const auto& a : rel["assets"].as_array()) {
                         std::string nm = a["name"].as_string();
                         std::string low = to_lower_copy(nm);
-                        if (low.ends_with(".exe") && low.find("avx2") != std::string::npos) {
+                        if (low.ends_with(".exe") && low.find(target_substr) != std::string::npos &&
+                            low.find("pext") == std::string::npos && low.find("bmi2") == std::string::npos) {
                             asset_url = a["browser_download_url"].as_string();
                             asset_name = nm;
                             asset_size = static_cast<uint64_t>(a["size"].as_double(0));
                             break;
                         }
                     }
+                    if (asset_url.empty()) {
+                        for (const auto& a : rel["assets"].as_array()) {
+                            std::string nm = a["name"].as_string();
+                            std::string low = to_lower_copy(nm);
+                            if (low.ends_with(".exe") && low.find("avx2") != std::string::npos) {
+                                asset_url = a["browser_download_url"].as_string();
+                                asset_name = nm;
+                                asset_size = static_cast<uint64_t>(a["size"].as_double(0));
+                                break;
+                            }
+                        }
+                    }
+#else
+                    (void)target_substr;
+                    for (const auto& a : rel["assets"].as_array()) {
+                        std::string nm = a["name"].as_string();
+                        if (generic_engine_asset_matches(to_lower_copy(nm))) {
+                            asset_url = a["browser_download_url"].as_string();
+                            asset_name = nm;
+                            asset_size = static_cast<uint64_t>(a["size"].as_double(0));
+                            break;
+                        }
+                    }
+#endif
+                } catch (...) {
                 }
-            } catch (...) {
             }
             if (asset_url.empty()) {
+#ifdef _WIN32
                 finish(false, "Could not locate Windows executable for " + label + ".");
+#else
+                if (is_android()) {
+                    finish(false, "The latest " + label + " release has no " + platform_asset_label() +
+                                  " build. Add an Android ARM64 build of " + label +
+                                  " with \"Add Engine File\" below.");
+                } else {
+                    finish(false, "Could not locate a " + platform_asset_label() + " executable for " + label + ".");
+                }
+#endif
                 return;
             }
 
@@ -617,12 +1106,57 @@ void EngineRegistry::start_download(const std::string& preset_id,
 
             emit(true, preset_id, 6, "Downloading " + asset_name + "...", false);
             bool dl_ok = curl_download_with_progress(asset_url, exe_path.string(), asset_size, [&](int pct, uint64_t done) {
-                emit(true, preset_id, pct, "Downloading " + asset_name + " (" + fmt_mib(done) + " / " + fmt_mib(asset_size) + ")...", false);
+                int scaled = need_caissa_net ? (6 + (pct * 12) / 100) : pct;
+                emit(true, preset_id, scaled, "Downloading " + asset_name + " (" + fmt_mib(done) + " / " + fmt_mib(asset_size) + ")...", false);
             });
             if (!dl_ok) {
                 finish(false, label + " download failed.");
                 return;
             }
+#ifndef _WIN32
+            {
+                // Non-Windows assets may be archives (zip/tar) or bare binaries.
+                std::string low = to_lower_copy(asset_name);
+                if (low.ends_with(".zip") || low.ends_with(".tar") || low.ends_with(".tar.gz") || low.ends_with(".tgz")) {
+                    emit(true, preset_id, need_caissa_net ? 19 : 98, "Extracting " + label + "...", false);
+                    fs::path unpack_dir = eng_dir / "unpacked";
+                    if (!extract_zip(exe_path.string(), unpack_dir.string())) {
+                        finish(false, label + " extraction failed.");
+                        return;
+                    }
+                    fs::remove(exe_path, ec);
+                    std::string found = find_first_exe(unpack_dir, folder);
+                    if (found.empty()) {
+                        finish(false, "No " + label + " executable found after extraction.");
+                        return;
+                    }
+                    exe_path = found;
+                } else {
+                    make_executable(exe_path.string());
+                }
+                std::string problem = engine_exec_problem(fs::absolute(exe_path, ec).string());
+                if (!problem.empty()) {
+                    finish(false, problem);
+                    return;
+                }
+                if (need_caissa_net) {
+                    const char* net_file = "eval-ti-2-120B-permuted.pnn";
+                    fs::path net_path = fs::path(exe_path).parent_path() / net_file;
+                    if (!fs::exists(net_path, ec) || fs::file_size(net_path, ec) < 1000000ULL) {
+                        std::string net_url =
+                            "https://github.com/Witek902/Caissa-Nets/releases/download/eval-ti-2-120B-permuted/eval-ti-2-120B-permuted.pnn";
+                        bool net_ok = curl_download_with_progress(net_url, net_path.string(), 84150848ULL, [&](int pct, uint64_t done) {
+                            int scaled = 20 + (pct * 78) / 100;
+                            emit(true, preset_id, scaled, std::string("Downloading ") + net_file + " (" + fmt_mib(done) + ")...", false);
+                        });
+                        if (!net_ok) {
+                            finish(false, "Failed to download Caissa neural network.");
+                            return;
+                        }
+                    }
+                }
+            }
+#endif
 
             emit(true, preset_id, 99, "Verifying " + label + " UCI...", false);
             EngineSpec spec = probe_uci_engine(exe_path.string());
@@ -632,7 +1166,7 @@ void EngineRegistry::start_download(const std::string& preset_id,
             }
             spec.active = true;
             add_or_update(std::move(spec));
-            finish(true, label + " installed to engines\\" + folder + " and loaded.");
+            finish(true, label + " installed to " + engines_subdir_label(folder) + " and loaded.");
             return;
         }
 
@@ -646,6 +1180,9 @@ void EngineRegistry::start_download(const std::string& preset_id,
             fs::path lc0_dir = fs::path(base_dir_) / "lc0";
             std::error_code ec;
             fs::create_directories(lc0_dir, ec);
+#ifndef _WIN32
+            if (lc0_exe.empty()) lc0_exe = bundled_engine_path("liblc0.so");  // optional APK-packaged lc0
+#endif
 
             if (lc0_exe.empty()) {
                 emit(true, preset_id, 4, "Querying latest Lc0 release...", false);
@@ -662,7 +1199,12 @@ void EngineRegistry::start_download(const std::string& preset_id,
                     for (const auto& a : rel["assets"].as_array()) {
                         std::string nm = a["name"].as_string();
                         std::string low = to_lower_copy(nm);
+#ifdef _WIN32
                         if (low.find("windows-cpu-dnnl") != std::string::npos && low.ends_with(".zip")) {
+#else
+                        // Official Android build: lc0-vX.Y.Z-android.apk (Open Exchange engine package).
+                        if (is_android() && low.find("android") != std::string::npos && low.ends_with(".apk")) {
+#endif
                             asset_url = a["browser_download_url"].as_string();
                             asset_name = nm;
                             asset_size = static_cast<uint64_t>(a["size"].as_double(0));
@@ -672,7 +1214,11 @@ void EngineRegistry::start_download(const std::string& preset_id,
                 } catch (...) {
                 }
                 if (asset_url.empty()) {
+#ifdef _WIN32
                     finish(false, "Could not locate Lc0 Windows CPU archive.");
+#else
+                    finish(false, "Could not locate an Lc0 package for " + platform_asset_label() + ".");
+#endif
                     return;
                 }
 
@@ -687,6 +1233,7 @@ void EngineRegistry::start_download(const std::string& preset_id,
                     return;
                 }
                 emit(true, preset_id, 92, "Extracting Lc0...", false);
+#ifdef _WIN32
                 if (!extract_zip(zip_path.string(), lc0_dir.string())) {
                     finish(false, "Lc0 extraction failed.");
                     return;
@@ -697,15 +1244,36 @@ void EngineRegistry::start_download(const std::string& preset_id,
                     finish(false, "lc0.exe not found after extraction.");
                     return;
                 }
+#else
+                bool apk_ok = extract_lc0_from_apk(zip_path.string(), lc0_dir.string(), lc0_exe);
+                fs::remove(zip_path, ec);
+                if (!apk_ok || lc0_exe.empty()) {
+                    finish(false, "Lc0 engine for " + platform_asset_label() + " not found in " + asset_name + ".");
+                    return;
+                }
+                {
+                    std::string problem = engine_exec_problem(fs::absolute(lc0_exe, ec).string());
+                    if (!problem.empty()) {
+                        finish(false, problem);
+                        return;
+                    }
+                }
+#endif
             }
 
             std::string elo_tag = preset_id.substr(preset_id.rfind('-') + 1);
             std::string wfile = "maia-" + elo_tag + ".pb.gz";
+            std::string wfile_plain = "maia-" + elo_tag + ".pb";
             fs::path wpath = lc0_dir / wfile;
-            if (!fs::exists(wpath)) {
-                fs::path bundled = fs::path(base_dir_).parent_path() / "data" / wfile;
+            if (!fs::exists(wpath) && !fs::exists(lc0_dir / wfile_plain)) {
+                fs::path data_dir = fs::path(base_dir_).parent_path() / "data";
+                fs::path bundled = data_dir / wfile;
+                fs::path bundled_plain = data_dir / wfile_plain;
                 if (fs::exists(bundled)) {
                     fs::copy_file(bundled, wpath, fs::copy_options::overwrite_existing, ec);
+                } else if (fs::exists(bundled_plain)) {
+                    wpath = lc0_dir / wfile_plain;
+                    fs::copy_file(bundled_plain, wpath, fs::copy_options::overwrite_existing, ec);
                 } else if (wfile == "maia-1500.pb.gz") {
                     std::string_view emb = get_embedded_resource(RES_MAIA_1500);
                     if (!emb.empty()) {
@@ -713,6 +1281,8 @@ void EngineRegistry::start_download(const std::string& preset_id,
                         out.write(emb.data(), static_cast<std::streamsize>(emb.size()));
                     }
                 }
+            } else if (!fs::exists(wpath) && fs::exists(lc0_dir / wfile_plain)) {
+                wpath = lc0_dir / wfile_plain;
             }
             if (!fs::exists(wpath)) {
                 emit(true, preset_id, 94, "Downloading " + wfile + " (~1.2 MiB)...", false);
@@ -729,7 +1299,7 @@ void EngineRegistry::start_download(const std::string& preset_id,
             EngineSpec spec = probe_uci_engine(lc0_exe, wpath.string());
             spec.active = true;
             EngineSpec saved = add_or_update(std::move(spec));
-            finish(true, "Installed " + saved.name + " to engines\\lc0.");
+            finish(true, "Installed " + saved.name + " to " + engines_subdir_label("lc0") + ".");
             return;
         }
 

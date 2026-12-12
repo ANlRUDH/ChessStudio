@@ -454,13 +454,16 @@ input, textarea, select {
   font-size: 12px;
   min-height: 22px;
   gap: 8px;
+  overflow: hidden;
+  white-space: nowrap;
 }
 .player-left {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow: hidden;
 }
 .player-name { font-weight: 600; color: var(--text-0); }
 .player-meta { font-family: var(--font-mono); font-size: 11px; color: var(--text-2); flex-shrink: 0; }
@@ -1884,4 +1887,136 @@ input, textarea, select {
   background: var(--bg-3);
   color: var(--text-0);
   box-shadow: inset 0 0 0 1px var(--border-hi);
+}
+.coach-collapse-btn {
+  min-width: 22px;
+  padding: 1px 5px;
+  font-size: 11px;
+  line-height: 1.2;
+}
+.coach-bubble.collapsed {
+  padding: 5px 10px;
+  gap: 8px;
+}
+.coach-bubble.collapsed .coach-avatar-btn {
+  width: 28px;
+  height: 28px;
+}
+.coach-bubble.collapsed .coach-avatar-svg {
+  width: 22px;
+  height: 22px;
+}
+.coach-bubble.collapsed .coach-quip {
+  display: none;
+}
+.coach-bubble.collapsed .coach-tone-bar {
+  flex-direction: row;
+  align-items: center;
+}
+
+/* Engine preset strikethrough for already-downloaded models */
+.dl-btn.is-downloaded {
+  opacity: 0.72;
+}
+.dl-btn.is-downloaded .dl-btn-label {
+  text-decoration: line-through;
+  color: var(--text-2);
+}
+
+/* Resume session banner in Play Bot / Bot vs Bot */
+.resume-banner {
+  background: rgba(34, 211, 238, 0.08);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  color: var(--text-1);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 11px;
+}
+
+/* Board Editor Palette (replaces Coach bubble during editing) */
+.board-editor-panel {
+  width: min(80vh, 690px);
+  background: var(--bg-2);
+  border: 1px solid var(--accent);
+  border-radius: 9px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.editor-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.editor-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.editor-hint {
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.editor-hint.warn {
+  color: #fbbf24;
+}
+.editor-ctrl-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.editor-trays {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.editor-tray-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.editor-tray-label {
+  width: 40px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+.editor-piece-btn {
+  width: 36px;
+  height: 36px;
+  padding: 3px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-1);
+  cursor: grab;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  user-select: none;
+}
+.editor-piece-btn:hover {
+  border-color: var(--border-hi);
+  background: var(--bg-3);
+}
+.editor-piece-btn.active {
+  border-color: var(--accent);
+  background: rgba(34, 211, 238, 0.14);
+}
+.editor-piece-btn svg {
+  width: 28px;
+  height: 28px;
+  pointer-events: none;
 }

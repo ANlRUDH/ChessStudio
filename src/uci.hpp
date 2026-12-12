@@ -57,6 +57,9 @@ public:
     bool start(const EngineSpec& spec, SnapshotCallback on_update);
     void stop_process();
     bool is_running() const { return running_.load(); }
+    // False once the engine process has exited on its own (detected on POSIX/Android,
+    // where the system may kill background child processes). Same as is_running() on Windows.
+    bool alive() const { return running_.load() && !exited_.load(); }
     const EngineSpec& spec() const { return spec_; }
 
     void set_option(const std::string& name, const std::string& value);
@@ -78,8 +81,15 @@ private:
     void* thread_handle_ = nullptr;
     void* pipe_in_write_ = nullptr;
     void* pipe_out_read_ = nullptr;
+#ifndef _WIN32
+    // POSIX (Android / Linux): child pid and pipe descriptors.
+    int child_pid_ = -1;
+    int in_fd_ = -1;   // engine stdin (we write)
+    int out_fd_ = -1;  // engine stdout+stderr (we read)
+#endif
 
     std::atomic<bool> running_{false};
+    std::atomic<bool> exited_{false};
     std::thread reader_thread_;
     std::mutex io_mu_;
     std::mutex state_mu_;

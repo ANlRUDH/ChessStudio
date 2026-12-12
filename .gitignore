@@ -1,6 +1,7 @@
 build/
 engines/
 *.exe
+*.apk
 *.obj
 *.o
 *.dll

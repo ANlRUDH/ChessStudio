@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ChessStudio" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/cs_bg</item>
+        <item name="android:colorBackground">@color/cs_bg</item>
+        <item name="android:colorAccent">@color/cs_accent</item>
+        <item name="android:statusBarColor">@color/cs_bar</item>
+        <item name="android:navigationBarColor">@color/cs_bar</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

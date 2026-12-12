@@ -1,9 +1,21 @@
 #include "uci.hpp"
+#include "platform.hpp"
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -22,6 +34,7 @@ long long now_ms() {
         .count();
 }
 
+#ifdef _WIN32
 std::wstring to_wide(const std::string& s) {
     if (s.empty()) return {};
     int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
@@ -93,11 +106,169 @@ bool spawn_pipe_process(const std::string& exe_path,
     out_out_read = child_out_r;
     return true;
 }
+#else
+// ---------------------------------------------------------------------------
+// POSIX (Android / Linux) process + pipe helpers, equivalent to the Win32 code.
+// ---------------------------------------------------------------------------
+struct PosixChild {
+    int pid = -1;
+    int in_fd = -1;   // child's stdin (write end)
+    int out_fd = -1;  // child's stdout+stderr (read end)
+};
+
+// Launches exe_path with stdin/stdout/stderr redirected to pipes and the
+// working directory set to the executable's folder (same as CreateProcessW
+// above). On Android 10+ engines stored in the app's data directory are
+// started through the system dynamic linker (see platform.hpp).
+bool spawn_pipe_process_posix(const std::string& exe_path, PosixChild& out) {
+    std::error_code ec;
+    fs::path abs = fs::absolute(fs::path(exe_path), ec);
+    std::string exe_abs = ec ? exe_path : abs.lexically_normal().string();
+    std::string cwd = fs::path(exe_abs).parent_path().string();
+
+    // Everything the child needs is prepared before fork(): after fork() in a
+    // multi-threaded process only async-signal-safe calls are allowed.
+    std::vector<std::string> args;
+    std::string program;
+    if (android_needs_linker_exec(exe_abs)) {
+        ElfInfo e = read_elf_info(exe_abs);
+        program = (e.elf_class == 1) ? "/system/bin/linker" : "/system/bin/linker64";
+        args = {program, exe_abs};
+    } else {
+        program = exe_abs;
+        args = {exe_abs};
+    }
+
+    std::vector<std::string> env_strs;
+    std::string old_ld;
+    for (char** e = environ; e && *e; ++e) {
+        std::string kv(*e);
+        if (kv.rfind("LD_LIBRARY_PATH=", 0) == 0) {
+            old_ld = kv.substr(16);
+            continue;
+        }
+        env_strs.push_back(std::move(kv));
+    }
+    if (!cwd.empty()) {
+        env_strs.push_back("LD_LIBRARY_PATH=" + cwd + (old_ld.empty() ? std::string() : ":" + old_ld));
+    } else if (!old_ld.empty()) {
+        env_strs.push_back("LD_LIBRARY_PATH=" + old_ld);
+    }
+
+    std::vector<char*> argv;
+    for (auto& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    std::vector<char*> envp;
+    for (auto& s : env_strs) envp.push_back(s.data());
+    envp.push_back(nullptr);
+
+    long max_fd = ::sysconf(_SC_OPEN_MAX);
+    if (max_fd <= 0 || max_fd > 65536) max_fd = 65536;
+    const char* prog_c = program.c_str();
+    const char* cwd_c = cwd.c_str();
+
+    int in_pipe[2] = {-1, -1};
+    int out_pipe[2] = {-1, -1};
+    if (::pipe2(in_pipe, O_CLOEXEC) != 0) return false;
+    if (::pipe2(out_pipe, O_CLOEXEC) != 0) {
+        ::close(in_pipe[0]);
+        ::close(in_pipe[1]);
+        return false;
+    }
+
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(in_pipe[0]);
+        ::close(in_pipe[1]);
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        return false;
+    }
+    if (pid == 0) {
+        // Child: wire the pipes to fds 0/1/2 (dup2 clears O_CLOEXEC on the copies).
+        ::dup2(in_pipe[0], STDIN_FILENO);
+        ::dup2(out_pipe[1], STDOUT_FILENO);
+        ::dup2(out_pipe[1], STDERR_FILENO);
+        // Plain close() loop on purpose: newer calls such as close_range() are not in
+        // the seccomp allow-list of older Android releases and would kill the child.
+        for (long fd = 3; fd < max_fd; ++fd) ::close(static_cast<int>(fd));
+        sigset_t none;
+        sigemptyset(&none);
+        ::sigprocmask(SIG_SETMASK, &none, nullptr);
+        ::signal(SIGPIPE, SIG_DFL);
+        if (cwd_c[0] != '\0' && ::chdir(cwd_c) != 0) {
+            // keep going with the inherited working directory
+        }
+        ::execve(prog_c, argv.data(), envp.data());
+        ::_exit(127);
+    }
+
+    ::close(in_pipe[0]);
+    ::close(out_pipe[1]);
+    out.pid = pid;
+    out.in_fd = in_pipe[1];
+    out.out_fd = out_pipe[0];
+    return true;
+}
+
+bool write_all_fd(int fd, const char* data, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = ::write(fd, data + off, len - off);
+        if (n > 0) {
+            off += static_cast<size_t>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        return false;
+    }
+    return true;
+}
+
+// Waits up to timeout_ms for the child to exit (reaping it). Returns false on timeout.
+bool wait_child_exit(int pid, int timeout_ms) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (true) {
+        int status = 0;
+        pid_t r = ::waitpid(pid, &status, WNOHANG);
+        if (r == pid) return true;
+        if (r < 0 && errno != EINTR) return true;  // ECHILD: already reaped
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+void kill_and_reap(int pid) {
+    ::kill(pid, SIGKILL);
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+}
+#endif
 
 std::string to_lower_str(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
 }
+
+#ifndef _WIN32
+// Same parsing as the Win32 probe loop below. Returns true once "uciok" arrives.
+bool probe_handle_line(EngineSpec& spec, const std::string& line) {
+    if (line.rfind("id name ", 0) == 0) {
+        spec.name = line.substr(8);
+    } else if (line.rfind("id author ", 0) == 0) {
+        spec.author = line.substr(10);
+    } else if (line.rfind("option name ", 0) == 0) {
+        std::string low = to_lower_str(line);
+        if (low.find("multipv") != std::string::npos) spec.supports_multipv = true;
+        if (low.find("uci_elo") != std::string::npos) spec.supports_elo = true;
+        if (low.find("skill level") != std::string::npos) spec.supports_skill = true;
+    } else if (line == "uciok") {
+        return true;
+    }
+    return false;
+}
+#endif
 
 }  // namespace
 
@@ -106,6 +277,7 @@ EngineSpec probe_uci_engine(const std::string& exe_path, const std::string& weig
     spec.exe_path = exe_path;
     spec.weights_path = weights_path;
 
+#ifdef _WIN32
     void *proc = nullptr, *thr = nullptr, *in_w = nullptr, *out_r = nullptr;
     if (!spawn_pipe_process(exe_path, proc, thr, in_w, out_r)) {
         return spec;
@@ -163,6 +335,53 @@ EngineSpec probe_uci_engine(const std::string& exe_path, const std::string& weig
     CloseHandle(static_cast<HANDLE>(out_r));
     CloseHandle(static_cast<HANDLE>(thr));
     CloseHandle(static_cast<HANDLE>(proc));
+#else
+    PosixChild child;
+    if (!spawn_pipe_process_posix(exe_path, child)) {
+        return spec;
+    }
+
+    auto write_cmd = [&](const std::string& line) {
+        std::string msg = line + "\n";
+        write_all_fd(child.in_fd, msg.data(), msg.size());
+    };
+
+    write_cmd("uci");
+
+    std::string buf;
+    char tmp[2048];
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    bool got_uciok = false;
+
+    while (std::chrono::steady_clock::now() < deadline && !got_uciok) {
+        pollfd pfd{child.out_fd, POLLIN, 0};
+        int pr = ::poll(&pfd, 1, 15);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
+        ssize_t rd = ::read(child.out_fd, tmp, sizeof(tmp));
+        if (rd < 0 && errno == EINTR) continue;
+        if (rd <= 0) break;  // engine exited (e.g. it could not be executed)
+        buf.append(tmp, static_cast<size_t>(rd));
+        size_t pos = 0;
+        while ((pos = buf.find('\n')) != std::string::npos) {
+            std::string line = buf.substr(0, pos);
+            buf.erase(0, pos + 1);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (probe_handle_line(spec, line)) {
+                got_uciok = true;
+                break;
+            }
+        }
+    }
+
+    write_cmd("quit");
+    if (!wait_child_exit(child.pid, 500)) kill_and_reap(child.pid);
+    ::close(child.in_fd);
+    ::close(child.out_fd);
+#endif
 
     if (spec.name.empty()) {
         spec.name = fs::path(exe_path).stem().string();
@@ -195,9 +414,22 @@ bool UciProcess::start(const EngineSpec& spec, SnapshotCallback on_update) {
     spec_ = spec;
     callback_ = std::move(on_update);
 
+#ifdef _WIN32
     if (!spawn_pipe_process(spec.exe_path, proc_handle_, thread_handle_, pipe_in_write_, pipe_out_read_)) {
         return false;
     }
+#else
+    {
+        PosixChild child;
+        if (!spawn_pipe_process_posix(spec.exe_path, child)) {
+            return false;
+        }
+        std::lock_guard lk(io_mu_);
+        child_pid_ = child.pid;
+        in_fd_ = child.in_fd;
+        out_fd_ = child.out_fd;
+    }
+#endif
 
     {
         std::lock_guard lk(state_mu_);
@@ -207,6 +439,7 @@ bool UciProcess::start(const EngineSpec& spec, SnapshotCallback on_update) {
         pv_map_.clear();
     }
 
+    exited_ = false;
     running_ = true;
     reader_thread_ = std::thread(&UciProcess::reader_loop, this);
 
@@ -239,6 +472,7 @@ void UciProcess::stop_process() {
 
     write_line("stop");
     write_line("quit");
+#ifdef _WIN32
     if (proc_handle_) {
         WaitForSingleObject(static_cast<HANDLE>(proc_handle_), 400);
         TerminateProcess(static_cast<HANDLE>(proc_handle_), 0);
@@ -248,15 +482,35 @@ void UciProcess::stop_process() {
     if (reader_thread_.joinable()) reader_thread_.join();
     if (thread_handle_) { CloseHandle(static_cast<HANDLE>(thread_handle_)); thread_handle_ = nullptr; }
     if (proc_handle_) { CloseHandle(static_cast<HANDLE>(proc_handle_)); proc_handle_ = nullptr; }
+#else
+    if (child_pid_ > 0) {
+        if (!wait_child_exit(child_pid_, 400)) kill_and_reap(child_pid_);
+        child_pid_ = -1;
+    }
+    // The reader polls with a short timeout and exits once running_ is false;
+    // join it before closing its descriptor so the fd number cannot be reused under it.
+    if (reader_thread_.joinable()) reader_thread_.join();
+    {
+        std::lock_guard lk(io_mu_);
+        if (in_fd_ >= 0) { ::close(in_fd_); in_fd_ = -1; }
+    }
+    if (out_fd_ >= 0) { ::close(out_fd_); out_fd_ = -1; }
+#endif
     cv_.notify_all();
 }
 
 bool UciProcess::write_line(const std::string& cmd) {
     std::lock_guard lk(io_mu_);
+#ifdef _WIN32
     if (!pipe_in_write_) return false;
     std::string msg = cmd + "\n";
     DWORD written = 0;
     return WriteFile(static_cast<HANDLE>(pipe_in_write_), msg.data(), static_cast<DWORD>(msg.size()), &written, nullptr) != 0;
+#else
+    if (in_fd_ < 0) return false;
+    std::string msg = cmd + "\n";
+    return write_all_fd(in_fd_, msg.data(), msg.size());
+#endif
 }
 
 void UciProcess::set_option(const std::string& name, const std::string& value) {
@@ -384,6 +638,38 @@ EngineAnalysisSnapshot UciProcess::evaluate_blocking(const std::string& fen,
 void UciProcess::reader_loop() {
     std::string buf;
     char tmp[4096];
+#ifndef _WIN32
+    bool eof = false;
+    while (running_) {
+        if (eof || out_fd_ < 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
+        pollfd pfd{out_fd_, POLLIN, 0};
+        int pr = ::poll(&pfd, 1, 50);
+        if (pr < 0) {
+            if (errno != EINTR) eof = true;
+            continue;
+        }
+        if (pr == 0) continue;
+        ssize_t rd = ::read(out_fd_, tmp, sizeof(tmp));
+        if (rd > 0) {
+            buf.append(tmp, static_cast<size_t>(rd));
+            size_t pos = 0;
+            while ((pos = buf.find('\n')) != std::string::npos) {
+                std::string line = buf.substr(0, pos);
+                buf.erase(0, pos + 1);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (!line.empty()) handle_line(line);
+            }
+        } else if (rd == 0 || (errno != EINTR && errno != EAGAIN)) {
+            eof = true;  // engine process exited; wake any waiter early
+            exited_.store(true);
+            std::lock_guard lk(state_mu_);
+            cv_.notify_all();
+        }
+    }
+#else
     while (running_) {
         DWORD avail = 0;
         if (pipe_out_read_ && PeekNamedPipe(static_cast<HANDLE>(pipe_out_read_), nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
@@ -402,6 +688,7 @@ void UciProcess::reader_loop() {
             Sleep(5);
         }
     }
+#endif
 }
 
 void UciProcess::handle_line(const std::string& line) {

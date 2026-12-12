@@ -2,7 +2,7 @@
   const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
   const state = {
-    view: "analysis",
+    view: "play",
     startFen: START_FEN,
     moves: [],
     ply: 0,
@@ -66,9 +66,22 @@
     puzzleSolved: false,
     batchAnalyzing: false,
     coachTone: (() => { try { return localStorage.getItem("cs_coach_tone") || "coach"; } catch { return "coach"; } })(),
-    coachHidden: (() => { try { return localStorage.getItem("cs_coach_hidden") === "1"; } catch { return false; } })(),
-    coachCustomLine: null
+    coachCollapsed: (() => { try { return localStorage.getItem("cs_coach_collapsed") === "1"; } catch { return false; } })(),
+    coachCustomLine: null,
+    editorActive: false,
+    editorBrush: null,
+    savedPlaySession: null,
+    savedEveSession: null,
+    classifyEpoch: 0
   };
+
+  function shouldShowMoveSymbols() {
+    if (state.view === "analysis") return true;
+    if (state.view === "play" || state.playMode) {
+      return !!(state.playShowEvalBar || state.playShowEvalGraph);
+    }
+    return false;
+  }
 
   const regionNames = typeof Intl !== "undefined" && Intl.DisplayNames
     ? new Intl.DisplayNames(["en"], { type: "region" })
@@ -312,6 +325,13 @@
 
   function switchView(viewName, skipSaveLast = false) {
     if (!viewName) return;
+    const prevView = state.view;
+    if (prevView !== viewName) {
+      if (state.editorActive) setEditorActive(false);
+      if (prevView === "play" && state.playMode) savePlaySession();
+      if (prevView === "eve" && state.eveMode) saveEveSession();
+    }
+
     state.view = viewName;
     document.querySelectorAll(".rail-btn[data-view], .mode-tab[data-view]").forEach((el) => {
       el.classList.toggle("active", el.dataset.view === viewName);
@@ -326,9 +346,9 @@
 
     $("boardWorkspace").classList.toggle("hidden", !showBoardWorkspace);
     $("boardTopbarActions").classList.toggle("hidden", !showBoardWorkspace);
-    if ($("btnToggleCoach")) {
-      $("btnToggleCoach").classList.toggle("hidden", viewName !== "analysis");
-    }
+    if ($("btnClearBoard")) $("btnClearBoard").classList.toggle("hidden", viewName !== "analysis");
+    if ($("btnBoardEditor")) $("btnBoardEditor").classList.toggle("hidden", viewName !== "analysis");
+
     $("myGamesPage").classList.toggle("hidden", !isFullMyGames);
     $("enginesPage").classList.toggle("hidden", !isFullEngines);
 
@@ -357,11 +377,14 @@
     }
     if (viewName !== "eve" && state.eveMode) {
       state.eveMode = false;
+      state.eveRunning = false;
+      state.evePaused = true;
       stopMatchLoops();
     }
     if (viewName !== "mistakes") {
       state.activePuzzle = null;
     }
+    syncResumeButtons();
     renderCoachBubble();
     if (isFullMyGames) {
       ensureWorldMapLoaded().then(() => renderMyGames());
@@ -373,6 +396,8 @@
     } else if (viewName === "analysis" || viewName === "openings" || viewName === "endgames") {
       updateEvalVisibility();
       syncPosition(true);
+    } else if (viewName === "play" || viewName === "eve") {
+      updateEvalVisibility();
     }
   }
 
@@ -380,7 +405,7 @@
     const fen = currentFen();
     const uciList = state.moves.slice(0, state.ply).map((m) => m.uci);
     const allowPlayEval = state.playMode && (state.playShowEvalBar || state.playShowEvalGraph);
-    const shouldRun = triggerEngine && !state.searchPaused && !state.eveMode && (!state.playMode || allowPlayEval);
+    const shouldRun = !state.editorActive && triggerEngine && !state.searchPaused && !state.eveMode && (!state.playMode || allowPlayEval);
 
     const multipvToUse = state.suggMode === "single" ? 1 : state.multipv;
     const targetEngineId = state.suggMode === "single" ? state.singleEngineId : "";
@@ -399,7 +424,7 @@
       run_engine: shouldRun
     });
 
-    state.legalMoves = data.legal_moves || [];
+    state.legalMoves = state.editorActive ? [] : (data.legal_moves || []);
     state.inCheck = Boolean(data.in_check);
     state.checkmate = Boolean(data.checkmate);
     state.stalemate = Boolean(data.stalemate);
@@ -413,7 +438,7 @@
     }
     state.coachCustomLine = null;
     const lastMove = curMove ? { from: curMove.uci.slice(0, 2), to: curMove.uci.slice(2, 4) } : null;
-    const badge = curMove && curMove.symbol
+    const badge = (shouldShowMoveSymbols() && curMove && curMove.symbol)
       ? { sq: curMove.uci.slice(2, 4), symbol: curMove.symbol, class: curMove.class }
       : null;
 
@@ -492,17 +517,21 @@
   function renderCoachBubble() {
     const bubble = $("coachBubble");
     if (!bubble) return;
-    if (state.view !== "analysis" || state.coachHidden) {
+    if (state.view !== "analysis" || state.editorActive) {
       bubble.classList.add("hidden");
       return;
     }
     bubble.classList.remove("hidden");
 
     const setDisplay = (mood, tag, fact, quip) => {
-      bubble.className = `coach-bubble mood-${mood || "idle"}`;
+      bubble.className = `coach-bubble mood-${mood || "idle"}${state.coachCollapsed ? " collapsed" : ""}`;
       $("coachTag").textContent = tag || "Sir Blunder-a-Lot";
       $("coachFact").textContent = fact || "";
       $("coachQuip").textContent = quip || "";
+      if ($("btnCoachToggleSize")) {
+        $("btnCoachToggleSize").textContent = state.coachCollapsed ? "▸" : "▾";
+        $("btnCoachToggleSize").title = state.coachCollapsed ? "Expand Coach" : "Minimize Coach";
+      }
     };
 
     const tone = state.coachTone || "coach";
@@ -631,7 +660,133 @@
     }
   }
 
+  function savePlaySession() {
+    if (!state.playMode) return;
+    if (isGameOver() || state.moves.length === 0) {
+      if (isGameOver()) state.savedPlaySession = null;
+      return;
+    }
+    state.savedPlaySession = {
+      startFen: state.startFen,
+      moves: state.moves.map((m) => ({ ...m })),
+      ply: state.ply,
+      humanSide: state.humanSide,
+      playEngineId: state.playEngineId,
+      playControlMode: state.playControlMode,
+      eloLimit: state.eloLimit,
+      thinkMs: state.thinkMs,
+      playShowEvalBar: state.playShowEvalBar,
+      playShowEvalGraph: state.playShowEvalGraph,
+      whiteName: state.whiteName,
+      blackName: state.blackName,
+      whiteIconKind: state.whiteIconKind,
+      blackIconKind: state.blackIconKind,
+      flipped: board.flipped,
+      clock: {
+        enabled: state.clock.enabled,
+        wMs: state.clock.wMs,
+        bMs: state.clock.bMs,
+        incMs: state.clock.incMs
+      }
+    };
+  }
+
+  function saveEveSession() {
+    if (!state.eveMode) return;
+    if (isGameOver() || state.moves.length === 0) {
+      if (isGameOver()) state.savedEveSession = null;
+      return;
+    }
+    state.savedEveSession = {
+      startFen: state.startFen,
+      moves: state.moves.map((m) => ({ ...m })),
+      ply: state.ply,
+      eveWhiteId: state.eveWhiteId,
+      eveBlackId: state.eveBlackId,
+      eveControlMode: state.eveControlMode,
+      eveWhiteElo: state.eveWhiteElo,
+      eveBlackElo: state.eveBlackElo,
+      eveThinkMs: state.eveThinkMs,
+      whiteName: state.whiteName,
+      blackName: state.blackName,
+      whiteIconKind: state.whiteIconKind,
+      blackIconKind: state.blackIconKind,
+      flipped: board.flipped
+    };
+  }
+
+  function syncResumeButtons() {
+    const canPlay = Boolean(state.savedPlaySession && state.savedPlaySession.moves.length > 0 && !state.playMode);
+    if ($("btnResumePlay")) $("btnResumePlay").classList.toggle("hidden", !canPlay);
+    if ($("playResumeNote")) $("playResumeNote").classList.toggle("hidden", !canPlay);
+
+    const canEve = Boolean(state.savedEveSession && state.savedEveSession.moves.length > 0 && !state.eveMode);
+    if ($("btnResumeEve")) $("btnResumeEve").classList.toggle("hidden", !canEve);
+    if ($("eveResumeNote")) $("eveResumeNote").classList.toggle("hidden", !canEve);
+  }
+
+  let classifyChain = Promise.resolve();
+
+  function enqueueMoveClassification(plyIndex, beforeFen, moveUci, engineId = "") {
+    const epoch = state.classifyEpoch;
+    classifyChain = classifyChain.then(async () => {
+      if (epoch !== state.classifyEpoch) return;
+      if (state.view === "analysis" && state.searchPaused) return;
+      if (state.view === "play" && !(state.playShowEvalBar || state.playShowEvalGraph)) return;
+      if (state.view !== "analysis" && state.view !== "play") return;
+      const m = state.moves[plyIndex];
+      if (!m || m.uci !== moveUci || m.symbol) return;
+
+      const res = await apiPost("/api/move/classify", {
+        before_fen: beforeFen,
+        uci: moveUci,
+        engine_id: engineId,
+        ply: plyIndex + 1,
+        movetime_ms: 95
+      });
+      if (!res || !res.ok || epoch !== state.classifyEpoch) return;
+      const target = state.moves[plyIndex];
+      if (!target || target.uci !== moveUci) return;
+
+      target.class = res.class || "good";
+      target.symbol = res.symbol || "";
+      if (res.eval_display) target.eval_display = res.eval_display;
+      if (typeof res.win_pct === "number") target.win_pct = res.win_pct;
+      if (res.best_uci) target.best_uci = res.best_uci;
+      if (res.best_san) target.best_san = res.best_san;
+      if (res.reason) target.reason = res.reason;
+      if (res.mood) target.mood = res.mood;
+      if (res.quip_coach) target.quip_coach = res.quip_coach;
+      if (res.quip_roast) target.quip_roast = res.quip_roast;
+
+      if (shouldShowMoveSymbols()) {
+        renderMovesList();
+        renderEvalGraph();
+        if (state.ply === plyIndex + 1) {
+          board.setBadge(target.symbol ? { sq: target.uci.slice(2, 4), symbol: target.symbol, class: target.class } : null);
+          if (state.view === "analysis") renderCoachBubble();
+        }
+      }
+      if (state.view === "analysis" && !state.searchPaused && !state.editorActive) {
+        await apiPost("/api/board/analyze", {
+          fen: currentFen(),
+          start_fen: state.startFen,
+          moves: state.moves.slice(0, state.ply).map((x) => x.uci),
+          ply: state.ply,
+          multipv: state.suggMode === "single" ? 1 : state.multipv,
+          engine_id: state.suggMode === "single" ? state.singleEngineId : "",
+          threads: 4,
+          hash_mb: 128,
+          movetime_ms: state.searchMovetimeMs,
+          depth_limit: state.depthLimit,
+          run_engine: true
+        });
+      }
+    }).catch(() => {});
+  }
+
   async function commitMoveOnBoard(mv) {
+    const beforeFen = currentFen();
     const nextMoves = state.moves.slice(0, state.ply).map((m) => m.uci).concat([mv.uci]);
     const parsed = await apiPost("/api/pgn/parse", {
       pgn: `[FEN "${state.startFen}"]\n` + nextMoves.join(" ")
@@ -643,7 +798,15 @@
     const winPct = state.pendingMove && state.pendingMove.uci === mv.uci ? state.pendingMove.winPct : null;
     applyMoveLocally({ uci: last.uci, san: last.san, from: last.uci.slice(0, 2), to: last.uci.slice(2, 4) }, last.fen, evalDisp, winPct);
     clearPendingGuidedMove();
+    const plyIdx = state.moves.length - 1;
     await syncPosition(!state.eveMode, true);
+    if (state.view === "analysis" && !state.searchPaused) {
+      enqueueMoveClassification(plyIdx, beforeFen, last.uci, "");
+    } else if (state.playMode && (state.playShowEvalBar || state.playShowEvalGraph)) {
+      // Queue classification slightly after bot reply starts if human moved
+      setTimeout(() => enqueueMoveClassification(plyIdx, beforeFen, last.uci, state.playEngineId), 20);
+    }
+    if (state.playMode) savePlaySession();
     return true;
   }
 
@@ -760,6 +923,7 @@
       return;
     }
 
+    const beforeEngineFen = currentFen();
     applyMoveLocally({
       uci: res.uci,
       san: res.san,
@@ -767,9 +931,15 @@
       to: res.uci.slice(2, 4)
     }, res.fen, res.eval_display || null, typeof res.win_pct === "number" ? res.win_pct : null);
     creditClockIncrement(stm);
+    const botPlyIdx = state.moves.length - 1;
     await syncPosition(true, true);
+    if (state.playMode && (state.playShowEvalBar || state.playShowEvalGraph)) {
+      enqueueMoveClassification(botPlyIdx, beforeEngineFen, res.uci, state.playEngineId);
+    }
+    savePlaySession();
 
     if (isGameOver()) {
+      state.savedPlaySession = null;
       board.setPremoveMode(null);
       if (window.ChessSounds) window.ChessSounds.play("gameover");
       return;
@@ -842,6 +1012,8 @@
       to: res.uci.slice(2, 4)
     }, res.fen, res.eval_display || null, typeof res.win_pct === "number" ? res.win_pct : null);
     await syncPosition(false, true);
+    saveEveSession();
+    if (isGameOver()) state.savedEveSession = null;
 
     if (state.eveMode && state.eveRunning && !state.evePaused && !isGameOver()) {
       state.eveTimer = setTimeout(runNextEveTurn, 180);
@@ -902,7 +1074,8 @@
         sanSpan.textContent = m.san;
         cell.appendChild(sanSpan);
 
-        if (m.symbol) {
+        const showSym = shouldShowMoveSymbols();
+        if (showSym && m.symbol) {
           const tag = document.createElement("span");
           tag.className = `cls-tag cls-${m.class || "good"}`;
           tag.textContent = m.symbol;
@@ -917,7 +1090,16 @@
     });
 
     const activeCell = container.querySelector(".move-cell.active");
-    if (activeCell) activeCell.scrollIntoView({ block: "nearest" });
+    if (activeCell && container.clientHeight > 0) {
+      // Adjust only the moves list container — never scroll the outer viewport.
+      const cRect = container.getBoundingClientRect();
+      const aRect = activeCell.getBoundingClientRect();
+      if (aRect.top < cRect.top) {
+        container.scrollTop -= (cRect.top - aRect.top);
+      } else if (aRect.bottom > cRect.bottom) {
+        container.scrollTop += (aRect.bottom - cRect.bottom);
+      }
+    }
   }
 
   async function jumpToPly(ply) {
@@ -1151,7 +1333,30 @@
     return selEl.value || "";
   }
 
+  function isPresetDownloaded(preset) {
+    return state.engines.some((e) => {
+      const k = (e.kind || "").toLowerCase();
+      const nm = (e.name || "").toLowerCase();
+      const wp = (e.weights_path || "").toLowerCase();
+      if (preset === "stockfish-latest") return k === "stockfish" || nm.includes("stockfish");
+      if (preset === "caissa-latest") return k === "caissa" || nm.includes("caissa");
+      if (preset === "obsidian-latest") return k === "obsidian" || nm.includes("obsidian");
+      if (preset === "berserk-latest") return k === "berserk" || nm.includes("berserk");
+      if (preset === "lc0-maia-1900") return nm.includes("1900") || wp.includes("maia-1900");
+      if (preset === "lc0-maia-1500") return nm.includes("1500") || wp.includes("maia-1500");
+      if (preset === "lc0-maia-1100") return nm.includes("1100") || wp.includes("maia-1100");
+      return false;
+    });
+  }
+
+  function syncDownloadStrikethrough() {
+    document.querySelectorAll("[data-download]").forEach((btn) => {
+      btn.classList.toggle("is-downloaded", isPresetDownloaded(btn.dataset.download || ""));
+    });
+  }
+
   function renderEngines() {
+    syncDownloadStrikethrough();
     const loadedEl = $("loadedEnginesList");
     const unloadedEl = $("unloadedEnginesList");
 
@@ -1256,11 +1461,15 @@
     }));
     state.ply = state.moves.length;
     state.pvByEngine = {};
+    state.classifyEpoch++;
     state.whiteAcc = null;
     state.blackAcc = null;
     $("accuracyRow").classList.add("hidden");
     updatePlayerLabels();
     await syncPosition(true, false);
+    if (state.view === "analysis" && !state.searchPaused && state.moves.length > 0 && state.engines.some((e) => e.active)) {
+      startMatchAnalysis();
+    }
   }
 
   async function startMatchAnalysis() {
@@ -2015,21 +2224,24 @@
   });
 
   const syncCoachControls = () => {
-    if ($("btnToggleCoach")) {
-      $("btnToggleCoach").textContent = state.coachHidden ? "Coach: Off" : "Coach: On";
-    }
     document.querySelectorAll(".tone-btn[data-tone]").forEach((b) => {
       b.classList.toggle("active", b.dataset.tone === state.coachTone);
     });
+    if ($("btnCoachToggleSize")) {
+      $("btnCoachToggleSize").textContent = state.coachCollapsed ? "▸" : "▾";
+      $("btnCoachToggleSize").title = state.coachCollapsed ? "Expand Coach" : "Minimize Coach";
+    }
   };
   syncCoachControls();
 
-  $("btnToggleCoach").addEventListener("click", () => {
-    state.coachHidden = !state.coachHidden;
-    try { localStorage.setItem("cs_coach_hidden", state.coachHidden ? "1" : "0"); } catch {}
-    syncCoachControls();
-    renderCoachBubble();
-  });
+  if ($("btnCoachToggleSize")) {
+    $("btnCoachToggleSize").addEventListener("click", () => {
+      state.coachCollapsed = !state.coachCollapsed;
+      try { localStorage.setItem("cs_coach_collapsed", state.coachCollapsed ? "1" : "0"); } catch {}
+      syncCoachControls();
+      renderCoachBubble();
+    });
+  }
 
   document.querySelectorAll(".tone-btn[data-tone]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2050,21 +2262,259 @@
       fact: "Coach Banter",
       coach: POKE_QUIPS.coach[idx % POKE_QUIPS.coach.length],
       roast: POKE_QUIPS.roast[idx % POKE_QUIPS.roast.length],
-      plain: "Tip: Use Analyze Match to review every move."
+      plain: "Tip: Live engine analysis runs continuously (Pause/Resume anytime)."
     };
     if (window.ChessSounds) window.ChessSounds.play("move");
     renderCoachBubble();
   });
 
-  if (window.ChessSounds) {
-    $("btnToggleMute").textContent = window.ChessSounds.muted ? "Sound: Off" : "Sound: On";
+  // -------------------------------------------------------------------------
+  // Board Editor & Clear Board (Analysis Studio)
+  // -------------------------------------------------------------------------
+  function countKingsInFen(fen) {
+    const placement = (fen || "").split(" ")[0] || "";
+    let wk = 0, bk = 0;
+    for (const ch of placement) {
+      if (ch === "K") wk++;
+      else if (ch === "k") bk++;
+    }
+    return { wk, bk };
   }
-  $("btnToggleMute").addEventListener("click", () => {
-    if (!window.ChessSounds) return;
-    window.ChessSounds.setMuted(!window.ChessSounds.muted);
-    $("btnToggleMute").textContent = window.ChessSounds.muted ? "Sound: Off" : "Sound: On";
-    if (!window.ChessSounds.muted) window.ChessSounds.play("move");
-  });
+
+  function syncEditorWarnings() {
+    const fen = board.fen || currentFen();
+    const { wk, bk } = countKingsInFen(fen);
+    const missing = wk !== 1 || bk !== 1;
+    const warnEl = $("editorKingWarn");
+    const addKBtn = $("btnEditorAddKings");
+    if (warnEl) {
+      warnEl.classList.toggle("warn", missing);
+      warnEl.textContent = missing
+        ? `Need both Kings (W:${wk}, B:${bk}) before Done. Click + Kings to place missing King(s).`
+        : "Drag pieces onto board, or drag a piece off the board to remove it.";
+    }
+    if (addKBtn) addKBtn.classList.toggle("hidden", !missing);
+    if ($("editorStmSelect")) {
+      $("editorStmSelect").value = (fen.split(" ")[1] === "b") ? "b" : "w";
+    }
+  }
+
+  function buildEditorPieceTrays() {
+    const wrap = $("editorPieceTrays");
+    if (!wrap || wrap.dataset.built) return;
+    wrap.dataset.built = "1";
+    const svgs = window.ChessPieceSvgs || {};
+    const rows = [
+      { label: "White", color: "w", pcs: ["Q", "R", "B", "N", "P"] },
+      { label: "Black", color: "b", pcs: ["q", "r", "b", "n", "p"] },
+    ];
+    rows.forEach((rowDef) => {
+      const row = document.createElement("div");
+      row.className = "editor-tray-row";
+      const lbl = document.createElement("span");
+      lbl.className = "editor-tray-label";
+      lbl.textContent = rowDef.label;
+      row.appendChild(lbl);
+
+      rowDef.pcs.forEach((ch) => {
+        const key = rowDef.color + ch.toLowerCase();
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "editor-piece-btn";
+        btn.dataset.pieceChar = ch;
+        btn.title = `Drag ${rowDef.label} ${ch.toUpperCase()} onto board (or tap then tap a square)`;
+        btn.innerHTML = `<svg viewBox="0 0 45 45">${svgs[key] || ""}</svg>`;
+
+        let dragGhost = null;
+        let dragging = false;
+        let sx = 0, sy = 0, pid = null;
+
+        btn.addEventListener("pointerdown", (ev) => {
+          if (ev.button && ev.button !== 0) return;
+          ev.preventDefault();
+          pid = ev.pointerId;
+          sx = ev.clientX;
+          sy = ev.clientY;
+          dragging = false;
+
+          const onMove = (mev) => {
+            if (mev.pointerId !== pid) return;
+            if (!dragging && Math.hypot(mev.clientX - sx, mev.clientY - sy) > 5) {
+              dragging = true;
+              const sqSize = $("boardShell") ? $("boardShell").getBoundingClientRect().width / 8 : 48;
+              dragGhost = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+              dragGhost.setAttribute("viewBox", "0 0 45 45");
+              dragGhost.setAttribute("width", String(Math.round(sqSize * 0.92)));
+              dragGhost.setAttribute("height", String(Math.round(sqSize * 0.92)));
+              dragGhost.classList.add("drag-ghost");
+              dragGhost.innerHTML = svgs[key] || "";
+              document.body.appendChild(dragGhost);
+            }
+            if (dragging && dragGhost) {
+              dragGhost.style.left = `${mev.clientX}px`;
+              dragGhost.style.top = `${mev.clientY}px`;
+            }
+          };
+
+          const onUp = (uev) => {
+            if (uev.pointerId !== pid) return;
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
+            if (dragGhost) { dragGhost.remove(); dragGhost = null; }
+
+            if (dragging) {
+              board.editorDropPieceAt(ch, uev.clientX, uev.clientY);
+            } else {
+              // Tap toggles active brush for click-to-place convenience
+              const already = state.editorBrush === ch;
+              state.editorBrush = already ? null : ch;
+              board.setEditorBrush(state.editorBrush);
+              wrap.querySelectorAll(".editor-piece-btn").forEach((b) => {
+                b.classList.toggle("active", b.dataset.pieceChar === state.editorBrush);
+              });
+            }
+          };
+
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+          window.addEventListener("pointercancel", onUp);
+        });
+
+        row.appendChild(btn);
+      });
+      wrap.appendChild(row);
+    });
+  }
+
+  function applyEditedFen(nextFen) {
+    state.startFen = nextFen;
+    state.moves = [];
+    state.ply = 0;
+    state.pvByEngine = {};
+    state.classifyEpoch++;
+    $("accuracyRow").classList.add("hidden");
+    renderCapturedAndMaterial();
+    renderMovesList();
+    syncEditorWarnings();
+  }
+
+  async function setEditorActive(active) {
+    if (active === state.editorActive) return;
+    if (active) {
+      stopMatchLoops();
+      state.playMode = false;
+      state.eveMode = false;
+      state.editorActive = true;
+      state.editorBrush = null;
+      buildEditorPieceTrays();
+      await apiPost("/api/board/stop", {});
+      // Carry current position as editable startFen
+      state.startFen = currentFen();
+      state.moves = [];
+      state.ply = 0;
+      board.setArrows([]);
+      board.setEditorMode(true, (nextFen) => applyEditedFen(nextFen));
+      syncEditorWarnings();
+    } else {
+      const { wk, bk } = countKingsInFen(board.fen);
+      if (wk !== 1 || bk !== 1) {
+        showToast("Place 1 White King and 1 Black King before Done (or click + Kings / Start Pos)");
+        return false;
+      }
+      state.editorActive = false;
+      state.editorBrush = null;
+      board.setEditorMode(false, null);
+      if ($("editorPieceTrays")) {
+        $("editorPieceTrays").querySelectorAll(".editor-piece-btn").forEach((b) => b.classList.remove("active"));
+      }
+      applyEditedFen(board.fen);
+      await syncPosition(true, false);
+    }
+
+    if ($("btnBoardEditor")) {
+      $("btnBoardEditor").classList.toggle("btn-accent", state.editorActive);
+      $("btnBoardEditor").textContent = state.editorActive ? "Done" : "Board Editor";
+    }
+    if ($("boardEditorPanel")) $("boardEditorPanel").classList.toggle("hidden", !state.editorActive);
+    renderCoachBubble();
+    return true;
+  }
+
+  if ($("btnBoardEditor")) {
+    $("btnBoardEditor").addEventListener("click", () => {
+      setEditorActive(!state.editorActive);
+    });
+  }
+  if ($("btnEditorDone")) {
+    $("btnEditorDone").addEventListener("click", () => setEditorActive(false));
+  }
+  if ($("editorStmSelect")) {
+    $("editorStmSelect").addEventListener("change", (e) => {
+      if (!state.editorActive) return;
+      board._applyEditorEdit((g) => {
+        const parts = board._buildFenFromGrid(g, e.target.value);
+        board.fen = parts;
+      }, null);
+    });
+  }
+  if ($("btnEditorAddKings")) {
+    $("btnEditorAddKings").addEventListener("click", () => {
+      if (!state.editorActive) return;
+      board._applyEditorEdit((g) => {
+        const cur = board.fen;
+        const { wk, bk } = countKingsInFen(cur);
+        const placeFirstEmpty = (ch, prefs) => {
+          for (const sq of prefs) {
+            if (!g[sq]) { g[sq] = ch; return; }
+          }
+          for (let r = 1; r <= 8; r++) {
+            for (const f of "abcdefgh") {
+              const sq = f + r;
+              if (!g[sq]) { g[sq] = ch; return; }
+            }
+          }
+        };
+        if (wk === 0) placeFirstEmpty("K", ["e1", "g1", "c1", "d1"]);
+        if (bk === 0) placeFirstEmpty("k", ["e8", "g8", "c8", "d8"]);
+      }, "move");
+    });
+  }
+  if ($("btnEditorStartPos")) {
+    $("btnEditorStartPos").addEventListener("click", () => {
+      board.fen = START_FEN;
+      board.render();
+      applyEditedFen(START_FEN);
+    });
+  }
+
+  async function clearBoardCompletely() {
+    stopMatchLoops();
+    const emptyFen = "8/8/8/8/8/8/8/8 w - - 0 1";
+    await apiPost("/api/board/stop", {});
+    state.startFen = emptyFen;
+    state.moves = [];
+    state.ply = 0;
+    state.pvByEngine = {};
+    state.classifyEpoch++;
+    $("accuracyRow").classList.add("hidden");
+    if (state.editorActive) {
+      board.fen = emptyFen;
+      board.render();
+      applyEditedFen(emptyFen);
+    } else {
+      board.setState({ fen: emptyFen, legalMoves: [], lastMove: null, inCheck: false, badge: null, animate: false });
+      board.setArrows([]);
+      renderCapturedAndMaterial();
+      renderMovesList();
+      renderEvalGraph();
+      await syncPosition(false, false);
+    }
+    showToast("Board cleared");
+  }
+
+  if ($("btnClearBoard")) $("btnClearBoard").addEventListener("click", clearBoardCompletely);
+  if ($("btnEditorClear")) $("btnEditorClear").addEventListener("click", clearBoardCompletely);
 
   $("btnFlip").addEventListener("click", () => {
     board.flip();
@@ -2084,20 +2534,34 @@
   });
 
   $("btnReset").addEventListener("click", async () => {
+    if (state.editorActive) {
+      state.editorActive = false;
+      board.setEditorMode(false, null);
+      if ($("btnBoardEditor")) {
+        $("btnBoardEditor").classList.remove("btn-accent");
+        $("btnBoardEditor").textContent = "Board Editor";
+      }
+      if ($("boardEditorPanel")) $("boardEditorPanel").classList.add("hidden");
+    }
     stopMatchLoops();
     state.startFen = START_FEN;
     state.moves = [];
     state.ply = 0;
     state.pvByEngine = {};
+    state.classifyEpoch++;
     state.whiteName = "White";
     state.blackName = "Black";
     state.whiteIconKind = "";
     state.blackIconKind = "";
     state.playMode = false;
     state.eveMode = false;
+    state.savedPlaySession = null;
+    state.savedEveSession = null;
+    syncResumeButtons();
     updateEvalVisibility();
     $("accuracyRow").classList.add("hidden");
     updatePlayerLabels();
+    renderCoachBubble();
     await syncPosition(true, false);
   });
 
@@ -2128,8 +2592,6 @@
     await syncPosition(true, false);
     showToast("FEN loaded");
   });
-
-  $("btnAnalyzeMatch").addEventListener("click", startMatchAnalysis);
 
   $("btnFetchChesscom").addEventListener("click", async () => {
     const user = $("chesscomUser").value.trim();
@@ -2262,12 +2724,81 @@
   $("chkPlayEvalBar").addEventListener("change", (e) => {
     state.playShowEvalBar = e.target.checked;
     updateEvalVisibility();
-    if (state.playMode) syncPosition(true, false);
+    renderMovesList();
+    if (state.playMode) {
+      savePlaySession();
+      syncPosition(true, false);
+    }
   });
   $("chkPlayEvalGraph").addEventListener("change", (e) => {
     state.playShowEvalGraph = e.target.checked;
     updateEvalVisibility();
-    if (state.playMode) syncPosition(true, false);
+    renderMovesList();
+    if (state.playMode) {
+      savePlaySession();
+      syncPosition(true, false);
+    }
+  });
+
+  $("btnResumePlay").addEventListener("click", async () => {
+    const s = state.savedPlaySession;
+    if (!s) return;
+    stopMatchLoops();
+    state.eveMode = false;
+    state.playMode = true;
+    state.playEngineId = s.playEngineId;
+    state.humanSide = s.humanSide;
+    state.playControlMode = s.playControlMode;
+    state.eloLimit = s.eloLimit;
+    state.thinkMs = s.thinkMs;
+    state.playShowEvalBar = s.playShowEvalBar;
+    state.playShowEvalGraph = s.playShowEvalGraph;
+
+    if ($("playEngineSelect") && s.playEngineId) $("playEngineSelect").value = s.playEngineId;
+    if ($("playSideSelect")) $("playSideSelect").value = s.humanSide;
+    if ($("playControlMode")) $("playControlMode").value = s.playControlMode;
+    $("chkPlayEvalBar").checked = s.playShowEvalBar;
+    $("chkPlayEvalGraph").checked = s.playShowEvalGraph;
+    updateEvalVisibility();
+
+    state.startFen = s.startFen;
+    state.moves = s.moves.map((m) => ({ ...m }));
+    state.ply = s.ply;
+    state.whiteName = s.whiteName;
+    state.blackName = s.blackName;
+    state.whiteIconKind = s.whiteIconKind;
+    state.blackIconKind = s.blackIconKind;
+
+    if (Boolean(s.flipped) !== board.flipped) board.flip();
+    updatePlayerLabels();
+    stopPlayClock();
+    if (s.clock && s.clock.enabled) {
+      state.clock.enabled = true;
+      state.clock.wMs = s.clock.wMs;
+      state.clock.bMs = s.clock.bMs;
+      state.clock.incMs = s.clock.incMs;
+      state.clock.running = true;
+      state.clock.lastTick = performance.now();
+      renderClockDisplays();
+      state.clock.timerId = setInterval(() => {
+        if (!state.playMode || !state.clock.running || isGameOver()) {
+          if (state.clock.timerId) { clearInterval(state.clock.timerId); state.clock.timerId = null; }
+          return;
+        }
+        const now = performance.now();
+        const dt = Math.max(0, now - state.clock.lastTick);
+        state.clock.lastTick = now;
+        const stm = currentFen().split(" ")[1];
+        if (stm === "w") state.clock.wMs = Math.max(0, state.clock.wMs - dt);
+        else state.clock.bMs = Math.max(0, state.clock.bMs - dt);
+        renderClockDisplays();
+      }, 100);
+    }
+    syncResumeButtons();
+    await syncPosition(true, false);
+    if (!isGameOver() && currentFen().split(" ")[1] !== state.humanSide) {
+      await triggerEngineReply();
+    }
   });
 
   $("btnStartPlay").addEventListener("click", async () => {
@@ -2277,6 +2808,7 @@
       return;
     }
     stopMatchLoops();
+    state.savedPlaySession = null;
     state.eveMode = false;
     state.playMode = true;
     state.playEngineId = $("playEngineSelect").value;
@@ -2284,11 +2816,13 @@
     state.playControlMode = $("playControlMode").value;
     state.playShowEvalBar = $("chkPlayEvalBar").checked;
     state.playShowEvalGraph = $("chkPlayEvalGraph").checked;
+    syncResumeButtons();
     updateEvalVisibility();
 
     state.startFen = START_FEN;
     state.moves = [];
     state.ply = 0;
+    state.classifyEpoch++;
 
     const engObj = state.engines.find((e) => e.id === state.playEngineId);
     state.whiteName = state.humanSide === "w" ? "You" : (engObj?.name || "Engine");
@@ -2301,6 +2835,7 @@
     const [baseSec, incSec] = ($("playTimeControl").value || "0|0").split("|").map(Number);
     startPlayClock(baseSec, incSec);
     await syncPosition(true, false);
+    savePlaySession();
     if (state.humanSide === "b") await triggerEngineReply();
   });
 
@@ -2334,6 +2869,41 @@
     $("eveThinkLabel").textContent = `${state.eveThinkMs} ms`;
   });
 
+  $("btnResumeEve").addEventListener("click", async () => {
+    const s = state.savedEveSession;
+    if (!s) return;
+    stopMatchLoops();
+    state.playMode = false;
+    updateEvalVisibility();
+    state.eveMode = true;
+    state.eveRunning = true;
+    state.evePaused = false;
+    $("btnPauseEve").textContent = "Pause";
+
+    state.eveWhiteId = s.eveWhiteId;
+    state.eveBlackId = s.eveBlackId;
+    state.eveControlMode = s.eveControlMode;
+    state.eveWhiteElo = s.eveWhiteElo;
+    state.eveBlackElo = s.eveBlackElo;
+    state.eveThinkMs = s.eveThinkMs;
+    if ($("eveWhiteSelect")) $("eveWhiteSelect").value = s.eveWhiteId;
+    if ($("eveBlackSelect")) $("eveBlackSelect").value = s.eveBlackId;
+    if ($("eveControlMode")) $("eveControlMode").value = s.eveControlMode;
+
+    state.startFen = s.startFen;
+    state.moves = s.moves.map((m) => ({ ...m }));
+    state.ply = s.ply;
+    state.whiteName = s.whiteName;
+    state.blackName = s.blackName;
+    state.whiteIconKind = s.whiteIconKind;
+    state.blackIconKind = s.blackIconKind;
+    if (Boolean(s.flipped) !== board.flipped) board.flip();
+    updatePlayerLabels();
+    syncResumeButtons();
+    await syncPosition(false, false);
+    await runNextEveTurn();
+  });
+
   $("btnStartEve").addEventListener("click", async () => {
     if (state.engines.length === 0) {
       showToast("Add at least one engine first");
@@ -2341,6 +2911,7 @@
       return;
     }
     stopMatchLoops();
+    state.savedEveSession = null;
     state.playMode = false;
     updateEvalVisibility();
     state.eveMode = true;
@@ -2354,6 +2925,8 @@
     state.startFen = START_FEN;
     state.moves = [];
     state.ply = 0;
+    state.classifyEpoch++;
+    syncResumeButtons();
 
     const wEng = state.engines.find((e) => e.id === state.eveWhiteId);
     const bEng = state.engines.find((e) => e.id === state.eveBlackId);
@@ -2364,6 +2937,7 @@
     updatePlayerLabels();
 
     await syncPosition(false, false);
+    saveEveSession();
     await runNextEveTurn();
   });
 
@@ -2465,6 +3039,7 @@
         if (labelEl && btn.dataset.origLabel) labelEl.textContent = btn.dataset.origLabel;
       }
     });
+    syncDownloadStrikethrough();
   }
 
   document.querySelectorAll("[data-download]").forEach((btn) => {
@@ -2546,11 +3121,22 @@
     const mode = settings.startup_mode === "fixed" ? "fixed" : "resume";
     $("radioStartupResume").checked = (mode === "resume");
     $("radioStartupFixed").checked = (mode === "fixed");
-    $("startupPageSelect").value = settings.startup_page || "analysis";
+    $("startupPageSelect").value = settings.startup_page || "play";
+    if ($("chkSettingSound") && window.ChessSounds) {
+      $("chkSettingSound").checked = !window.ChessSounds.muted;
+    }
     $("settingsModalTitle").textContent = isFirstRun
       ? "Welcome — Choose Your Default Startup Screen"
-      : "Startup Screen Preference";
+      : "Settings & Preferences";
     $("settingsModal").classList.remove("hidden");
+  }
+
+  if ($("chkSettingSound")) {
+    $("chkSettingSound").addEventListener("change", (e) => {
+      if (!window.ChessSounds) return;
+      window.ChessSounds.setMuted(!e.target.checked);
+      if (!window.ChessSounds.muted) window.ChessSounds.play("move");
+    });
   }
 
   $("btnOpenSettings").addEventListener("click", async () => {
@@ -2572,7 +3158,7 @@
 
   $("btnSaveSettings").addEventListener("click", async () => {
     const mode = $("radioStartupFixed").checked ? "fixed" : "resume";
-    const page = $("startupPageSelect").value || "analysis";
+    const page = $("startupPageSelect").value || "play";
     await apiPost("/api/settings", {
       startup_mode: mode,
       startup_page: page,
@@ -2600,7 +3186,7 @@
     await loadEndgames();
 
     const validViews = new Set(["analysis", "mygames", "play", "eve", "openings", "endgames", "mistakes", "engines"]);
-    let initialView = "analysis";
+    let initialView = "play";
     if (settings.startup_mode === "resume" && validViews.has(settings.last_page)) {
       initialView = settings.last_page;
     } else if (settings.startup_mode === "fixed" && validViews.has(settings.startup_page)) {

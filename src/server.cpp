@@ -1,12 +1,21 @@
 #include "server.hpp"
 #include "commentary.hpp"
 #include "embedded.hpp"
+#include "platform.hpp"
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+// POSIX (Android / Linux) equivalents of the few Winsock names used below.
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -21,9 +30,28 @@
 
 namespace fs = std::filesystem;
 
+#ifndef _WIN32
+namespace {
+using SOCKET = int;
+constexpr SOCKET INVALID_SOCKET = -1;
+constexpr int SOCKET_ERROR = -1;
+inline int closesocket(SOCKET s) {
+    ::shutdown(s, SHUT_RDWR);  // also wakes a thread blocked in accept()/recv() on this socket
+    return ::close(s);
+}
+inline void Sleep(unsigned ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+}  // namespace
+#endif
+
 namespace cs {
 
 namespace {
+
+#ifdef _WIN32
+constexpr int kSendFlags = 0;
+#else
+constexpr int kSendFlags = MSG_NOSIGNAL;  // never raise SIGPIPE when the WebView drops a connection
+#endif
 
 inline uint32_t rol32(uint32_t v, int bits) { return (v << bits) | (v >> (32 - bits)); }
 
@@ -149,11 +177,46 @@ std::string mime_type_for(const fs::path& p) {
 bool send_all(SOCKET s, const char* data, size_t len) {
     size_t sent = 0;
     while (sent < len) {
-        int n = ::send(s, data + sent, static_cast<int>(std::min<size_t>(len - sent, 65536)), 0);
+        int n = static_cast<int>(::send(s, data + sent, static_cast<int>(std::min<size_t>(len - sent, 65536)), kSendFlags));
         if (n <= 0) return false;
         sent += static_cast<size_t>(n);
     }
     return true;
+}
+
+// Android: the WebView carries "cs_token=<secret>" as a cookie; anything else on
+// the device that connects to 127.0.0.1 without it is rejected. Desktop builds
+// leave the token empty, so this always passes there.
+bool request_is_authorized(const std::map<std::string, std::string>& headers) {
+    const std::string& token = platform_config().access_token;
+    if (token.empty()) return true;
+    auto it = headers.find("cookie");
+    if (it == headers.end()) return false;
+    const std::string needle = "cs_token=" + token;
+    size_t pos = it->second.find(needle);
+    while (pos != std::string::npos) {
+        bool start_ok = (pos == 0) || it->second[pos - 1] == ' ' || it->second[pos - 1] == ';';
+        size_t end = pos + needle.size();
+        bool end_ok = (end == it->second.size()) || it->second[end] == ';';
+        if (start_ok && end_ok) return true;
+        pos = it->second.find(needle, pos + 1);
+    }
+    return false;
+}
+
+// Android: adds the mobile stylesheet/script overlay to index.html.
+std::string apply_index_html_injection(std::string html) {
+    const PlatformConfig& pc = platform_config();
+    if (!pc.html_after_board_js.empty()) {
+        const std::string tag = "<script src=\"/board.js\"></script>";
+        size_t pos = html.find(tag);
+        if (pos != std::string::npos) html.insert(pos + tag.size(), pc.html_after_board_js);
+    }
+    if (!pc.html_head_inject.empty()) {
+        size_t pos = html.find("</head>");
+        if (pos != std::string::npos) html.insert(pos, pc.html_head_inject);
+    }
+    return html;
 }
 
 JsonValue engine_spec_to_json(const EngineSpec& s) {
@@ -355,20 +418,25 @@ int chesscom_outcome_score(const std::string& result_code) {
 
 StudioServer::StudioServer(std::string asset_root, std::string user_root, OpeningBook& book, EngineRegistry& registry, MyGamesStore& my_games)
     : asset_root_(std::move(asset_root)), user_root_(std::move(user_root)), book_(book), registry_(registry), my_games_(my_games) {
+#ifdef _WIN32
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
 }
 
 StudioServer::~StudioServer() {
     stop();
+#ifdef _WIN32
     WSACleanup();
+#endif
 }
 
 void StudioServer::sync_active_engines() {
     auto list = registry_.list();
     std::lock_guard lk(eng_mu_);
 
-    // Stop deactivated or removed engines
+    // Stop deactivated or removed engines (and drop engines whose process died,
+    // so the loop below restarts them; only detectable on POSIX/Android)
     for (auto it = active_procs_.begin(); it != active_procs_.end();) {
         bool keep = false;
         for (const auto& s : list) {
@@ -377,7 +445,7 @@ void StudioServer::sync_active_engines() {
                 break;
             }
         }
-        if (!keep) {
+        if (!keep || !it->second->alive()) {
             it->second->stop_process();
             it = active_procs_.erase(it);
         } else {
@@ -397,6 +465,21 @@ void StudioServer::sync_active_engines() {
                 active_procs_[s.id] = std::move(proc);
             }
         }
+    }
+}
+
+// Restarts loaded engines whose process exited on its own. Android may kill an
+// app's child processes while it is in the background; this brings them back on
+// the next analysis/move request. On Windows alive() never reports an exit, so
+// this does nothing there.
+void StudioServer::revive_dead_engines_locked() {
+    for (auto& [id, proc] : active_procs_) {
+        if (proc->alive()) continue;
+        EngineSpec spec = proc->spec();
+        proc->stop_process();
+        proc->start(spec, [this](const EngineAnalysisSnapshot& snap) {
+            broadcast_json(snapshot_to_json(snap));
+        });
     }
 }
 
@@ -420,7 +503,7 @@ bool StudioServer::start(uint16_t preferred_port, uint16_t& out_port) {
         }
     }
 
-    int namelen = sizeof(addr);
+    socklen_t namelen = sizeof(addr);
     getsockname(s, reinterpret_cast<sockaddr*>(&addr), &namelen);
     out_port = ntohs(addr.sin_port);
 
@@ -502,6 +585,11 @@ void StudioServer::handle_client(uintptr_t sock_val) {
                 if (first != std::string::npos) v.erase(0, first);
                 headers[k] = v;
             }
+        }
+
+        if (!request_is_authorized(headers)) {
+            send_http(sock_val, 403, "text/plain", "Forbidden");
+            break;
         }
 
         if (target == "/ws" && to_lower_copy(headers["upgrade"]) == "websocket") {
@@ -629,7 +717,7 @@ void StudioServer::install_default_engine(const std::string& preset_id) {
 }
 
 void StudioServer::send_http(uintptr_t sock_val, int status, const std::string& content_type, const std::string& body) {
-    std::string status_text = (status == 200) ? "OK" : (status == 400 ? "Bad Request" : (status == 404 ? "Not Found" : "Internal Server Error"));
+    std::string status_text = (status == 200) ? "OK" : (status == 400 ? "Bad Request" : (status == 403 ? "Forbidden" : (status == 404 ? "Not Found" : "Internal Server Error")));
     std::ostringstream oss;
     oss << "HTTP/1.1 " << status << " " << status_text << "\r\n"
         << "Content-Type: " << content_type << "\r\n"
@@ -690,8 +778,8 @@ void StudioServer::handle_http(uintptr_t sock_val,
         }
         send_json(sock_val, 200, JsonObject{
             {"startup_mode", "ask"},
-            {"startup_page", "analysis"},
-            {"last_page", "analysis"}
+            {"startup_page", "play"},
+            {"last_page", "play"}
         });
         return;
     }
@@ -702,8 +790,8 @@ void StudioServer::handle_http(uintptr_t sock_val,
             fs::path sp = fs::path(user_root_) / "data" / "settings.json";
             JsonObject merged{
                 {"startup_mode", "ask"},
-                {"startup_page", "analysis"},
-                {"last_page", "analysis"}
+                {"startup_page", "play"},
+                {"last_page", "play"}
             };
             if (std::ifstream in(sp); in) {
                 std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -967,6 +1055,7 @@ void StudioServer::handle_http(uintptr_t sock_val,
                 return;
             }
 
+            const int queued_total = static_cast<int>(queue.size());  // read before queue is moved into the worker
             std::thread([this, queue = std::move(queue), movetime_ms, chosen_spec]() {
                 UciProcess worker;
                 if (!worker.start(chosen_spec, nullptr)) {
@@ -1024,7 +1113,7 @@ void StudioServer::handle_http(uintptr_t sock_val,
                 batch_analyzing_.store(false);
             }).detach();
 
-            send_json(sock_val, 200, JsonObject{{"ok", true}, {"total", static_cast<int>(queue.size())}});
+            send_json(sock_val, 200, JsonObject{{"ok", true}, {"total", queued_total}});
         } catch (...) {
             batch_analyzing_.store(false);
             send_json(sock_val, 400, JsonObject{{"ok", false}, {"error", "Invalid request"}});
@@ -1228,7 +1317,32 @@ void StudioServer::handle_http(uintptr_t sock_val,
 
             Board b;
             if (!b.from_fen(fen)) {
-                send_json(sock_val, 400, JsonObject{{"error", "Invalid FEN"}});
+                // Allow cleared / partial editor boards (e.g. missing kings) cleanly
+                // without running UCI analysis or returning 400.
+                std::istringstream iss(fen);
+                std::string board_part, stm_part;
+                bool structural = (iss >> board_part >> stm_part) && (stm_part == "w" || stm_part == "b");
+                if (!structural) {
+                    send_json(sock_val, 400, JsonObject{{"error", "Invalid FEN"}});
+                    return;
+                }
+                {
+                    std::lock_guard lk(eng_mu_);
+                    for (auto& [id, proc] : active_procs_) proc->stop_search();
+                }
+                JsonObject res;
+                res["fen"] = fen;
+                res["stm"] = stm_part;
+                res["in_check"] = false;
+                res["checkmate"] = false;
+                res["stalemate"] = false;
+                res["insufficient"] = false;
+                res["threefold"] = false;
+                res["fifty_move"] = false;
+                res["valid_kings"] = false;
+                res["legal_moves"] = JsonArray{};
+                res["opening"] = nullptr;
+                send_json(sock_val, 200, JsonValue(std::move(res)));
                 return;
             }
 
@@ -1273,6 +1387,7 @@ void StudioServer::handle_http(uintptr_t sock_val,
             if (run_engine && !b.is_checkmate() && !b.is_stalemate() && !threefold && !fifty_move) {
                 if (!target_engine.empty()) {
                     std::lock_guard lk(eng_mu_);
+                    revive_dead_engines_locked();
                     if (!active_procs_.count(target_engine)) {
                         for (const auto& s : registry_.list()) {
                             if (s.id == target_engine) {
@@ -1295,6 +1410,7 @@ void StudioServer::handle_http(uintptr_t sock_val,
                     }
                 } else {
                     std::lock_guard lk(eng_mu_);
+                    revive_dead_engines_locked();
                     for (auto& [id, proc] : active_procs_) {
                         proc->analyze_position(fen, multipv, threads, hash_mb, movetime_ms, depth_limit);
                     }
@@ -1307,6 +1423,7 @@ void StudioServer::handle_http(uintptr_t sock_val,
             JsonObject res;
             res["fen"] = b.to_fen();
             res["stm"] = (b.side_to_move() == WHITE) ? "w" : "b";
+            res["valid_kings"] = true;
             res["in_check"] = b.is_check();
             res["checkmate"] = b.is_checkmate();
             res["stalemate"] = b.is_stalemate();
@@ -1381,6 +1498,7 @@ void StudioServer::handle_http(uintptr_t sock_val,
             bool found_engine = false;
             {
                 std::lock_guard lk(eng_mu_);
+                revive_dead_engines_locked();
                 UciProcess* target_proc = nullptr;
                 if (!engine_id.empty()) {
                     if (!active_procs_.count(engine_id)) {
@@ -1486,6 +1604,94 @@ void StudioServer::handle_http(uintptr_t sock_val,
         return;
     }
 
+    if (method == "POST" && path == "/api/move/classify") {
+        try {
+            JsonValue j = parse_json(body);
+            std::string before_fen = j["before_fen"].as_string();
+            std::string uci = j["uci"].as_string();
+            std::string engine_id = j["engine_id"].as_string();
+            int movetime_ms = std::clamp(j["movetime_ms"].as_int(95), 50, 1000);
+            int ply = j["ply"].as_int(1);
+
+            Board before;
+            if (!before.from_fen(before_fen)) {
+                send_json(sock_val, 200, JsonObject{{"ok", false}});
+                return;
+            }
+            auto mv = before.parse_uci(uci);
+            if (!mv) {
+                send_json(sock_val, 200, JsonObject{{"ok", false}});
+                return;
+            }
+            Board after = before;
+            after.make_move(*mv);
+            std::string after_fen = after.to_fen();
+            bool in_book = book_.lookup_hash(after.hash()).has_value();
+
+            EngineAnalysisSnapshot s_before, s_after;
+            bool ran = false;
+            {
+                std::lock_guard lk(eng_mu_);
+                revive_dead_engines_locked();
+                UciProcess* target = nullptr;
+                if (!engine_id.empty() && active_procs_.count(engine_id)) {
+                    target = active_procs_[engine_id].get();
+                } else {
+                    for (const auto& [id, proc] : active_procs_) {
+                        target = proc.get();
+                        if (proc->spec().kind == "stockfish") break;
+                    }
+                }
+                if (target) {
+                    ran = true;
+                    s_before = target->evaluate_blocking(before_fen, 2, movetime_ms);
+                    s_after = after.is_checkmate() || after.is_stalemate()
+                        ? EngineAnalysisSnapshot{}
+                        : target->evaluate_blocking(after_fen, 1, movetime_ms);
+                }
+            }
+            if (!ran || s_before.lines.empty()) {
+                send_json(sock_val, 200, JsonObject{{"ok", false}});
+                return;
+            }
+            EvalScore best_e = s_before.lines[0].score;
+            EvalScore* second_e = (s_before.lines.size() > 1) ? &s_before.lines[1].score : nullptr;
+            EvalScore after_e{false, 0};
+            if (after.is_checkmate()) {
+                after_e = EvalScore{true, (after.side_to_move() == WHITE) ? -1 : 1};
+            } else if (!after.is_stalemate() && !s_after.lines.empty()) {
+                after_e = s_after.lines[0].score;
+            }
+            const auto& best_pv = s_before.lines[0].uci_moves;
+            std::string best_uci = best_pv.empty() ? s_before.bestmove_uci : best_pv[0];
+            std::string best_san = s_before.lines[0].san_moves.empty() ? best_uci : s_before.lines[0].san_moves[0];
+
+            MoveClass mc = classify_move(before, *mv, in_book, best_e, second_e, after_e, best_uci);
+            std::string reason = explain_move_reason(before, *mv, mc, best_e, after_e, best_uci, best_san, best_pv);
+            CommentarySet cm = generate_move_commentary(before, *mv, ply, mc, in_book, best_e, after_e, best_uci, best_san, best_pv, reason);
+
+            JsonObject res{
+                {"ok", true},
+                {"uci", uci},
+                {"class", class_to_label(mc)},
+                {"symbol", class_to_symbol(mc)},
+                {"eval_display", after_e.display()},
+                {"win_pct", eval_to_white_win_pct(after_e)},
+                {"best_uci", best_uci},
+                {"best_san", best_san},
+                {"in_book", in_book}
+            };
+            if (!reason.empty()) res["reason"] = reason;
+            res["mood"] = cm.mood;
+            if (!cm.coach.empty()) res["quip_coach"] = cm.coach;
+            if (!cm.roast.empty()) res["quip_roast"] = cm.roast;
+            send_json(sock_val, 200, JsonValue(std::move(res)));
+        } catch (...) {
+            send_json(sock_val, 200, JsonObject{{"ok", false}});
+        }
+        return;
+    }
+
     if (method == "POST" && path == "/api/pgn/analyze") {
         try {
             JsonValue j = parse_json(body);
@@ -1587,13 +1793,16 @@ void StudioServer::handle_http(uintptr_t sock_val,
             if (fs::exists(file_path, ec) && fs::is_regular_file(file_path, ec)) {
                 std::ifstream in(file_path, std::ios::binary);
                 std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                if (rel == "/index.html") content = apply_index_html_injection(std::move(content));
                 send_http(sock_val, 200, mime_type_for(file_path), content);
                 return;
             }
         }
         std::string_view emb = get_embedded_web_file(rel);
         if (!emb.empty()) {
-            send_http(sock_val, 200, mime_type_for(fs::path(rel)), std::string(emb));
+            std::string content(emb);
+            if (rel == "/index.html") content = apply_index_html_injection(std::move(content));
+            send_http(sock_val, 200, mime_type_for(fs::path(rel)), content);
             return;
         }
         send_http(sock_val, 404, "text/plain", "Not Found");

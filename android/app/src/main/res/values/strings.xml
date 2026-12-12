@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Chess Studio</string>
+    <string name="starting">Starting Chess Studio…</string>
+    <string name="start_failed">Chess Studio could not start: %1$s</string>
+</resources>

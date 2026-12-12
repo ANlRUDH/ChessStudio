@@ -40,11 +40,43 @@
   class SoundFX {
     constructor() {
       this.ctx = null;
+      this._unlocked = false;
       try {
         this.muted = localStorage.getItem("cs_muted") === "1";
       } catch {
         this.muted = false;
       }
+      this.installUnlock();
+    }
+
+    installUnlock() {
+      const unlock = () => {
+        if (this.muted) return;
+        const ctx = this.ensureCtx(false);
+        if (!ctx) return;
+        const doWarm = () => {
+          if (this._unlocked) return;
+          this._unlocked = true;
+          try {
+            const buf = ctx.createBuffer(1, 1, ctx.sampleRate || 22050);
+            const src = ctx.createBufferSource();
+            const g = ctx.createGain();
+            g.gain.value = 0;
+            src.buffer = buf;
+            src.connect(g);
+            g.connect(ctx.destination);
+            src.start(0);
+          } catch {}
+        };
+        if (ctx.state === "running") {
+          doWarm();
+        } else if (ctx.state === "suspended") {
+          ctx.resume().then(doWarm).catch(() => {});
+        }
+      };
+      ["pointerdown", "touchstart", "click", "keydown"].forEach((evName) => {
+        window.addEventListener(evName, unlock, { capture: true, passive: true });
+      });
     }
 
     setMuted(m) {
@@ -52,77 +84,91 @@
       try { localStorage.setItem("cs_muted", this.muted ? "1" : "0"); } catch {}
     }
 
-    ensureCtx() {
+    ensureCtx(tryResume = true) {
       if (this.muted) return null;
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return null;
       if (!this.ctx) this.ctx = new AC();
-      if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+      if (tryResume && this.ctx.state === "suspended") {
+        this.ctx.resume().catch(() => {});
+      }
       return this.ctx;
     }
 
-    tone(freqStart, freqEnd, durSec, type = "triangle", gainPeak = 0.16, delay = 0) {
+    _withCtx(fn) {
       const ctx = this.ensureCtx();
       if (!ctx) return;
-      const t0 = ctx.currentTime + delay;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freqStart, t0);
-      osc.frequency.exponentialRampToValueAtTime(Math.max(30, freqEnd), t0 + durSec);
-      gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.linearRampToValueAtTime(gainPeak, t0 + 0.005);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + durSec);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t0);
-      osc.stop(t0 + durSec + 0.01);
+      if (ctx.state === "running") {
+        fn(ctx);
+      } else {
+        ctx.resume().then(() => {
+          if (!this.muted && ctx.state === "running") fn(ctx);
+        }).catch(() => {});
+      }
+    }
+
+    tone(freqStart, freqEnd, durSec, type = "triangle", gainPeak = 0.22, delay = 0) {
+      this._withCtx((ctx) => {
+        const t0 = ctx.currentTime + delay;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freqStart, t0);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), t0 + durSec);
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(gainPeak, t0 + 0.005);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + durSec);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + durSec + 0.015);
+      });
     }
 
     noiseClick(durSec, cutoffHz, gainPeak, delay = 0) {
-      const ctx = this.ensureCtx();
-      if (!ctx) return;
-      const len = Math.max(1, Math.floor(ctx.sampleRate * durSec));
-      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.35));
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      const filt = ctx.createBiquadFilter();
-      filt.type = "bandpass";
-      filt.frequency.value = cutoffHz;
-      filt.Q.value = 1.4;
-      const gain = ctx.createGain();
-      gain.gain.value = gainPeak;
-      src.connect(filt);
-      filt.connect(gain);
-      gain.connect(ctx.destination);
-      src.start(ctx.currentTime + delay);
+      this._withCtx((ctx) => {
+        const len = Math.max(1, Math.floor(ctx.sampleRate * durSec));
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.38));
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        const filt = ctx.createBiquadFilter();
+        filt.type = "bandpass";
+        filt.frequency.value = cutoffHz;
+        filt.Q.value = 1.2;
+        const gain = ctx.createGain();
+        gain.gain.value = gainPeak;
+        src.connect(filt);
+        filt.connect(gain);
+        gain.connect(ctx.destination);
+        src.start(ctx.currentTime + delay);
+      });
     }
 
     play(kind) {
       if (this.muted) return;
       if (kind === "move") {
-        this.tone(170, 72, 0.075, "triangle", 0.16);
-        this.noiseClick(0.025, 900, 0.12);
+        this.tone(220, 92, 0.08, "triangle", 0.22);
+        this.noiseClick(0.03, 1150, 0.22);
       } else if (kind === "capture") {
-        this.tone(250, 62, 0.11, "triangle", 0.24);
-        this.noiseClick(0.045, 1450, 0.22);
+        this.tone(290, 74, 0.11, "triangle", 0.28);
+        this.noiseClick(0.048, 1550, 0.30);
       } else if (kind === "castle") {
-        this.tone(175, 78, 0.065, "triangle", 0.15, 0);
-        this.noiseClick(0.02, 950, 0.10, 0);
-        this.tone(195, 84, 0.075, "triangle", 0.16, 0.065);
-        this.noiseClick(0.025, 1050, 0.12, 0.065);
+        this.tone(220, 96, 0.07, "triangle", 0.20, 0);
+        this.noiseClick(0.025, 1100, 0.18, 0);
+        this.tone(245, 104, 0.08, "triangle", 0.22, 0.07);
+        this.noiseClick(0.03, 1250, 0.22, 0.07);
       } else if (kind === "check") {
-        this.tone(660, 880, 0.09, "sine", 0.14, 0);
-        this.tone(990, 1180, 0.12, "sine", 0.13, 0.055);
+        this.tone(660, 880, 0.095, "sine", 0.18, 0);
+        this.tone(990, 1180, 0.125, "sine", 0.17, 0.055);
       } else if (kind === "promote") {
-        [523, 659, 784, 1046].forEach((f, idx) => this.tone(f, f * 1.02, 0.11, "triangle", 0.12, idx * 0.045));
+        [523, 659, 784, 1046].forEach((f, idx) => this.tone(f, f * 1.02, 0.11, "triangle", 0.16, idx * 0.045));
       } else if (kind === "gameover") {
-        this.tone(523, 523, 0.18, "triangle", 0.12, 0);
-        this.tone(392, 392, 0.26, "triangle", 0.12, 0.12);
+        this.tone(523, 523, 0.18, "triangle", 0.16, 0);
+        this.tone(392, 392, 0.26, "triangle", 0.16, 0.12);
       } else if (kind === "error") {
-        this.tone(185, 130, 0.11, "sawtooth", 0.08, 0);
+        this.tone(210, 145, 0.11, "sawtooth", 0.12, 0);
       }
     }
   }
@@ -241,8 +287,96 @@
       this.rightDrag = null;
       this.premoveSide = null; // "w" | "b" | null
       this.premove = null;     // { from, to }
+      this.editorMode = false;
+      this.editorBrush = null;
+      this.onEditorChange = null;
 
       this.bindPointerEvents();
+    }
+
+    setEditorMode(active, onChange = null) {
+      this.editorMode = !!active;
+      this.onEditorChange = onChange || null;
+      this.editorBrush = null;
+      this.selectedSq = null;
+      this.clearPremove();
+      this.render();
+    }
+
+    setEditorBrush(pieceChar) {
+      this.editorBrush = pieceChar || null;
+    }
+
+    _buildFenFromGrid(grid, stmOverride = null) {
+      const rows = [];
+      for (let r = 8; r >= 1; r--) {
+        let empty = 0;
+        let line = "";
+        for (let f = 0; f < 8; f++) {
+          const sq = "abcdefgh"[f] + String(r);
+          const ch = grid[sq];
+          if (!ch) {
+            empty++;
+          } else {
+            if (empty > 0) { line += String(empty); empty = 0; }
+            line += ch;
+          }
+        }
+        if (empty > 0) line += String(empty);
+        rows.push(line);
+      }
+      const stm = stmOverride || (this.fen.split(" ")[1] || "w");
+      let castles = "";
+      if (grid.e1 === "K") {
+        if (grid.h1 === "R") castles += "K";
+        if (grid.a1 === "R") castles += "Q";
+      }
+      if (grid.e8 === "k") {
+        if (grid.h8 === "r") castles += "k";
+        if (grid.a8 === "r") castles += "q";
+      }
+      if (!castles) castles = "-";
+      return `${rows.join("/")} ${stm} ${castles} - 0 1`;
+    }
+
+    _applyEditorEdit(mutator, soundKind = "move") {
+      const grid = parseFenBoard(this.fen);
+      mutator(grid);
+      const nextFen = this._buildFenFromGrid(grid);
+      this.fen = nextFen;
+      this.legalMoves = [];
+      this.lastMove = null;
+      this.badge = null;
+      this.checkSq = null;
+      this.selectedSq = null;
+      this.render();
+      if (soundKind) sounds.play(soundKind);
+      if (typeof this.onEditorChange === "function") {
+        this.onEditorChange(nextFen);
+      }
+    }
+
+    editorDropPieceAt(pieceChar, clientX, clientY) {
+      if (!this.editorMode || !pieceChar) return false;
+      const sq = this.squareAtPoint(clientX, clientY);
+      if (!sq) return false;
+      this._applyEditorEdit((grid) => {
+        grid[sq] = pieceChar;
+      }, "move");
+      return true;
+    }
+
+    setBadge(badge) {
+      this.badge = badge && badge.symbol ? badge : null;
+      this.boardEl.querySelectorAll(".sq-badge").forEach((el) => el.remove());
+      if (!this.badge || !this.badge.sq) return;
+      const sqEl = this.boardEl.querySelector(`[data-sq="${this.badge.sq}"]`);
+      if (!sqEl) return;
+      const b = document.createElement("span");
+      b.className = "sq-badge";
+      b.style.background = badgeColor(this.badge.class);
+      b.textContent = this.badge.symbol;
+      sqEl.appendChild(b);
     }
 
     setPremoveMode(side) {
@@ -291,6 +425,33 @@
 
         const grid = parseFenBoard(this.fen);
         const pieceChar = grid[sq];
+
+        if (this.editorMode) {
+          if (this.editorBrush) {
+            this._applyEditorEdit((g) => {
+              if (g[sq] === this.editorBrush) delete g[sq];
+              else g[sq] = this.editorBrush;
+            });
+            return;
+          }
+          if (pieceChar) {
+            this.dragState = {
+              fromSq: sq,
+              pieceKey: pieceKeyFromChar(pieceChar),
+              pieceChar,
+              startX: ev.clientX,
+              startY: ev.clientY,
+              active: false,
+              ghostEl: null,
+              isEditor: true
+            };
+          } else if (this.selectedSq) {
+            this.selectedSq = null;
+            this.render();
+          }
+          return;
+        }
+
         const stm = this.fen.split(" ")[1];
         const isWaitingForEnginePremove = !!(this.premoveSide && stm !== this.premoveSide);
         const activeSide = isWaitingForEnginePremove ? this.premoveSide : stm;
@@ -409,6 +570,27 @@
         }
 
         const dropSq = this.squareAtPoint(ev.clientX, ev.clientY);
+        if (ds.isEditor) {
+          if (ds.active) {
+            if (!dropSq) {
+              // Dragged piece off the board -> delete it
+              this._applyEditorEdit((g) => { delete g[ds.fromSq]; }, "capture");
+            } else if (dropSq !== ds.fromSq) {
+              this._applyEditorEdit((g) => {
+                delete g[ds.fromSq];
+                g[dropSq] = ds.pieceChar;
+              }, "move");
+            } else {
+              this.selectedSq = null;
+              this.render();
+            }
+          } else {
+            this.selectedSq = null;
+            this.render();
+          }
+          return;
+        }
+
         if (ds.isPremove) {
           if (ds.active) {
             if (dropSq && dropSq !== ds.fromSq) {
@@ -592,6 +774,9 @@
       const sqSize = this.boardShell.getBoundingClientRect().width / 8;
       if (!sqSize) return;
 
+      // Flush layout once after render() so newly created piece SVGs animate reliably.
+      void this.boardEl.offsetWidth;
+
       const animateSlide = (fromSq, toSq, extraStyle = null) => {
         const targetEl = this.boardEl.querySelector(`[data-sq="${toSq}"] .piece-svg`);
         if (!targetEl || !targetEl.animate) return;
@@ -603,14 +788,14 @@
         if (extraStyle === "knight") {
           targetEl.animate([
             { transform: `translate(${dx}px, ${dy}px) scale(1)` },
-            { transform: `translate(${dx * 0.4}px, ${dy * 0.4 - 16}px) scale(1.18)` },
-            { transform: `translate(0, 0) scale(1)` }
-          ], { duration: 190, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+            { transform: `translate(${dx * 0.4}px, ${dy * 0.4 - 16}px) scale(1.22)` },
+            { transform: "translate(0, 0) scale(1)" }
+          ], { duration: 215, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
         } else {
           targetEl.animate([
             { transform: `translate(${dx}px, ${dy}px)` },
             { transform: "translate(0, 0)" }
-          ], { duration: 145, easing: "cubic-bezier(0.2, 0.85, 0.25, 1)" });
+          ], { duration: 165, easing: "cubic-bezier(0.2, 0.85, 0.25, 1)" });
         }
       };
 
@@ -626,88 +811,77 @@
       svg.setAttribute("viewBox", "0 0 800 800");
       svg.classList.add("fx-svg");
 
+      // Localized 100x100 square effect wrapper keeps CSS transform-origin centered at
+      // (50, 50) regardless of the board's rendered pixel size on phones vs desktop.
+      const tileFx = (cx, cy, inner, animStyle) => `
+        <svg x="${cx - 50}" y="${cy - 50}" width="100" height="100" viewBox="0 0 100 100" style="overflow:visible;">
+          <g style="transform-origin:50px 50px; transform-box:view-box; ${animStyle}">${inner}</g>
+        </svg>
+      `;
+
       const p1 = this.sqCenter(fx.from);
       const p2 = this.sqCenter(fx.to);
 
       if (fx.type === "castle") {
         const rk = this.sqCenter(fx.rookTo);
-        svg.innerHTML = `
-          <circle cx="${p2.x}" cy="${p2.y}" r="42" fill="none" stroke="#22d3ee" stroke-width="6" style="transform-origin:${p2.x}px ${p2.y}px; animation: fxPop 320ms ease-out forwards;"/>
-          <circle cx="${rk.x}" cy="${rk.y}" r="38" fill="none" stroke="#f59e0b" stroke-width="5" style="transform-origin:${rk.x}px ${rk.y}px; animation: fxPop 340ms ease-out forwards;"/>
-        `;
+        svg.innerHTML =
+          tileFx(p2.x, p2.y, `<circle cx="50" cy="50" r="42" fill="none" stroke="#22d3ee" stroke-width="6"/>`, "animation: fxPop 340ms ease-out forwards;") +
+          tileFx(rk.x, rk.y, `<circle cx="50" cy="50" r="38" fill="none" stroke="#f59e0b" stroke-width="5"/>`, "animation: fxPop 360ms ease-out forwards;");
       } else if (fx.type === "ep") {
         const cap = this.sqCenter(fx.epCapSq);
         const capSvg = fx.capturedKey ? PIECE_SVGS[fx.capturedKey] || "" : "";
-        svg.innerHTML = `
-          <g transform="translate(${cap.x - 34}, ${cap.y - 34}) scale(1.5)" style="transform-origin:${cap.x}px ${cap.y}px; animation: epSlice 260ms ease-out forwards;">${capSvg}</g>
-          <line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" stroke="#22d3ee" stroke-width="8" stroke-linecap="round" style="animation: fxFadeOut 240ms ease-out forwards;"/>
-          <line x1="${cap.x - 28}" y1="${cap.y - 28}" x2="${cap.x + 28}" y2="${cap.y + 28}" stroke="#34d399" stroke-width="7" stroke-linecap="round" style="animation: fxFadeOut 260ms ease-out forwards;"/>
-        `;
+        svg.innerHTML =
+          tileFx(cap.x, cap.y, `<g transform="translate(16, 16) scale(1.5)">${capSvg}</g>`, "animation: epSlice 280ms ease-out forwards;") +
+          `<line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" stroke="#22d3ee" stroke-width="8" stroke-linecap="round" style="animation: fxFadeOut 260ms ease-out forwards;"/>` +
+          `<line x1="${cap.x - 28}" y1="${cap.y - 28}" x2="${cap.x + 28}" y2="${cap.y + 28}" stroke="#34d399" stroke-width="7" stroke-linecap="round" style="animation: fxFadeOut 280ms ease-out forwards;"/>`;
       } else if (fx.type === "capture") {
         const capSvg = fx.capturedKey ? PIECE_SVGS[fx.capturedKey] || "" : "";
         let pieceFx = "";
 
         if (fx.pieceType === "p") {
-          // Pawn: sharp diagonal slash + sparks
-          pieceFx = `
-            <line x1="${p2.x - 32}" y1="${p2.y - 32}" x2="${p2.x + 32}" y2="${p2.y + 32}" stroke="#f59e0b" stroke-width="7" stroke-linecap="round" style="animation: fxFadeOut 230ms ease-out forwards;"/>
-            <circle cx="${p2.x - 22}" cy="${p2.y + 18}" r="5" fill="#fbbf24" style="transform-origin:${p2.x}px ${p2.y}px; animation: fxPop 240ms ease-out forwards;"/>
-            <circle cx="${p2.x + 24}" cy="${p2.y - 16}" r="5" fill="#fbbf24" style="transform-origin:${p2.x}px ${p2.y}px; animation: fxPop 240ms ease-out forwards;"/>
-          `;
+          pieceFx = tileFx(p2.x, p2.y, `
+            <line x1="18" y1="18" x2="82" y2="82" stroke="#f59e0b" stroke-width="7" stroke-linecap="round"/>
+            <circle cx="28" cy="68" r="5" fill="#fbbf24"/>
+            <circle cx="74" cy="34" r="5" fill="#fbbf24"/>
+          `, "animation: fxPop 260ms ease-out forwards;");
         } else if (fx.pieceType === "n") {
-          // Knight: concentric stomp shockwave rings
-          pieceFx = `
-            <circle cx="${p2.x}" cy="${p2.y}" r="42" fill="none" stroke="#22d3ee" stroke-width="7" style="transform-origin:${p2.x}px ${p2.y}px; animation: fxPop 300ms ease-out forwards;"/>
-            <circle cx="${p2.x}" cy="${p2.y}" r="24" fill="none" stroke="#34d399" stroke-width="5" style="transform-origin:${p2.x}px ${p2.y}px; animation: fxPop 220ms ease-out forwards;"/>
-          `;
+          pieceFx =
+            tileFx(p2.x, p2.y, `<circle cx="50" cy="50" r="42" fill="none" stroke="#22d3ee" stroke-width="7"/>`, "animation: fxPop 320ms ease-out forwards;") +
+            tileFx(p2.x, p2.y, `<circle cx="50" cy="50" r="24" fill="none" stroke="#34d399" stroke-width="5"/>`, "animation: fxPop 240ms ease-out forwards;");
         } else if (fx.pieceType === "b") {
-          // Bishop: diagonal laser slice + diamond flash
-          pieceFx = `
-            <line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" stroke="#a78bfa" stroke-width="9" stroke-linecap="round" style="animation: fxFadeOut 240ms ease-out forwards;"/>
-            <polygon points="${p2.x},${p2.y - 40} ${p2.x + 40},${p2.y} ${p2.x},${p2.y + 40} ${p2.x - 40},${p2.y}" fill="none" stroke="#c4b5fd" stroke-width="5" style="transform-origin:${p2.x}px ${p2.y}px; animation: fxPop 260ms ease-out forwards;"/>
-          `;
+          pieceFx =
+            `<line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" stroke="#a78bfa" stroke-width="9" stroke-linecap="round" style="animation: fxFadeOut 260ms ease-out forwards;"/>` +
+            tileFx(p2.x, p2.y, `<polygon points="50,10 90,50 50,90 10,50" fill="none" stroke="#c4b5fd" stroke-width="5"/>`, "animation: fxPop 280ms ease-out forwards;");
         } else if (fx.pieceType === "r") {
-          // Rook: heavy rail beam + square slam + board micro-shake
           this.boardShell.classList.remove("shake");
           void this.boardShell.offsetWidth;
           this.boardShell.classList.add("shake");
-          pieceFx = `
-            <line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" stroke="#ef4444" stroke-width="12" stroke-linecap="round" style="animation: fxFadeOut 240ms ease-out forwards;"/>
-            <rect x="${p2.x - 38}" y="${p2.y - 38}" width="76" height="76" rx="8" fill="none" stroke="#f87171" stroke-width="7" style="transform-origin:${p2.x}px ${p2.y}px; animation: fxPop 270ms ease-out forwards;"/>
-          `;
+          pieceFx =
+            `<line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" stroke="#ef4444" stroke-width="12" stroke-linecap="round" style="animation: fxFadeOut 260ms ease-out forwards;"/>` +
+            tileFx(p2.x, p2.y, `<rect x="12" y="12" width="76" height="76" rx="8" fill="none" stroke="#f87171" stroke-width="7"/>`, "animation: fxPop 290ms ease-out forwards;");
         } else if (fx.pieceType === "q") {
-          // Queen: 8-ray starburst + dual ring
           let rays = "";
           for (let a = 0; a < 8; a++) {
             const rad = (a * Math.PI) / 4;
-            const x1 = p2.x + Math.cos(rad) * 16;
-            const y1 = p2.y + Math.sin(rad) * 16;
-            const x2 = p2.x + Math.cos(rad) * 48;
-            const y2 = p2.y + Math.sin(rad) * 48;
+            const x1 = 50 + Math.cos(rad) * 16;
+            const y1 = 50 + Math.sin(rad) * 16;
+            const x2 = 50 + Math.cos(rad) * 48;
+            const y2 = 50 + Math.sin(rad) * 48;
             rays += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#22d3ee" stroke-width="5" stroke-linecap="round"/>`;
           }
-          pieceFx = `
-            <g style="transform-origin:${p2.x}px ${p2.y}px; animation: fxPop 310ms ease-out forwards;">
-              ${rays}
-              <circle cx="${p2.x}" cy="${p2.y}" r="36" fill="none" stroke="#10b981" stroke-width="5"/>
-            </g>
-          `;
+          pieceFx = tileFx(p2.x, p2.y, `${rays}<circle cx="50" cy="50" r="36" fill="none" stroke="#10b981" stroke-width="5"/>`, "animation: fxPop 330ms ease-out forwards;");
         } else {
-          // King: regal pulse
-          pieceFx = `
-            <circle cx="${p2.x}" cy="${p2.y}" r="42" fill="none" stroke="#fbbf24" stroke-width="6" style="transform-origin:${p2.x}px ${p2.y}px; animation: fxPop 280ms ease-out forwards;"/>
-          `;
+          pieceFx = tileFx(p2.x, p2.y, `<circle cx="50" cy="50" r="42" fill="none" stroke="#fbbf24" stroke-width="6"/>`, "animation: fxPop 300ms ease-out forwards;");
         }
 
-        svg.innerHTML = `
-          <g transform="translate(${p2.x - 34}, ${p2.y - 34}) scale(1.5)" style="transform-origin:${p2.x}px ${p2.y}px; animation: capVanish 220ms ease-out forwards;">${capSvg}</g>
-          ${pieceFx}
-        `;
+        svg.innerHTML =
+          tileFx(p2.x, p2.y, `<g transform="translate(16, 16) scale(1.5)">${capSvg}</g>`, "animation: capVanish 250ms ease-out forwards;") +
+          pieceFx;
       }
 
       this.fxEl.appendChild(svg);
       clearTimeout(this._fxTimer);
-      this._fxTimer = setTimeout(() => { this.fxEl.innerHTML = ""; }, 350);
+      this._fxTimer = setTimeout(() => { this.fxEl.innerHTML = ""; }, 380);
     }
 
     render() {

@@ -49,6 +49,7 @@ private:
     std::map<std::string, std::unique_ptr<UciProcess>> active_procs_;
 
     void sync_active_engines();
+    void revive_dead_engines_locked();  // caller holds eng_mu_
     void accept_loop();
     void handle_client(uintptr_t sock);
     void handle_http(uintptr_t sock,

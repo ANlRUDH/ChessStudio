@@ -107,9 +107,9 @@
           <button class="mode-tab" data-view="engines">Engines & Models</button>
         </nav>
         <div class="topbar-actions" id="boardTopbarActions">
-          <button class="btn btn-ghost" id="btnToggleCoach" title="Toggle Coach Commentary">Coach: On</button>
-          <button class="btn btn-ghost" id="btnToggleMute" title="Toggle Sound Effects">Sound: On</button>
           <button class="btn btn-ghost" id="btnFlip" title="Flip Board (F)">Flip</button>
+          <button class="btn btn-ghost hidden" id="btnClearBoard" title="Clear All Pieces from Board">Clear</button>
+          <button class="btn btn-ghost hidden" id="btnBoardEditor" title="Open Board Editor">Board Editor</button>
           <button class="btn btn-ghost" id="btnCopyFen" title="Copy FEN">Copy FEN</button>
           <button class="btn btn-ghost" id="btnCopyPgn" title="Copy PGN">Copy PGN</button>
           <button class="btn btn-ghost" id="btnReset" title="New Board">Reset</button>
@@ -261,7 +261,27 @@
               <button class="tone-btn active" data-tone="coach" title="Playful Chess Coach">Coach</button>
               <button class="tone-btn" data-tone="roast" title="Spicy Roast Mode">Roast</button>
               <button class="tone-btn" data-tone="plain" title="Factual Analysis Only">Plain</button>
+              <button class="btn btn-xs btn-ghost coach-collapse-btn" id="btnCoachToggleSize" title="Minimize / Expand Coach">▾</button>
             </div>
+          </div>
+          <div class="board-editor-panel hidden" id="boardEditorPanel">
+            <div class="editor-head">
+              <div class="editor-title-group">
+                <span class="editor-title">Board Editor</span>
+                <span class="editor-hint" id="editorKingWarn">Drag pieces onto the board, or drag a piece off the board to delete it.</span>
+              </div>
+              <div class="editor-ctrl-row">
+                <select id="editorStmSelect" class="select-sm" title="Side to move">
+                  <option value="w">White to move</option>
+                  <option value="b">Black to move</option>
+                </select>
+                <button class="btn btn-xs hidden" id="btnEditorAddKings" title="Place missing King(s)">+ Kings</button>
+                <button class="btn btn-xs" id="btnEditorStartPos">Start Pos</button>
+                <button class="btn btn-xs" id="btnEditorClear">Clear</button>
+                <button class="btn btn-accent btn-xs" id="btnEditorDone">Done</button>
+              </div>
+            </div>
+            <div class="editor-trays" id="editorPieceTrays"></div>
           </div>
           <div class="guided-prompt hidden" id="guidedPrompt"></div>
           <div class="game-banner hidden" id="gameStatusBanner"></div>
@@ -286,7 +306,6 @@
               <button class="nav-btn" id="btnPrev" title="Back (Left)">&lt;</button>
               <button class="nav-btn" id="btnNext" title="Forward (Right)">&gt;</button>
               <button class="nav-btn" id="btnEnd" title="End (End)">&gt;|</button>
-              <button class="btn btn-primary btn-sm" id="btnAnalyzeMatch">Analyze Match</button>
             </div>
             <div class="progress-track hidden" id="matchProgressWrap">
               <div class="progress-fill" id="matchProgressFill" style="width: 0%"></div>
@@ -357,7 +376,9 @@
               <label class="check-label"><input type="checkbox" id="chkPlayEvalBar"> Show Eval Bar</label>
               <label class="check-label"><input type="checkbox" id="chkPlayEvalGraph"> Show Eval Graph</label>
             </div>
+            <div class="resume-banner hidden" id="playResumeNote">Ongoing game paused — click Resume Game to continue.</div>
             <div class="btn-row">
+              <button class="btn btn-primary btn-sm hidden" id="btnResumePlay">Resume Game</button>
               <button class="btn btn-accent btn-sm" id="btnStartPlay">Start Game</button>
               <button class="btn btn-sm" id="btnHintMove">Hint</button>
             </div>
@@ -394,7 +415,9 @@
                 <input id="eveThinkSlider" type="range" min="100" max="2000" step="50" value="450">
               </label>
             </div>
+            <div class="resume-banner hidden" id="eveResumeNote">Match paused — click Resume Match to continue.</div>
             <div class="btn-row">
+              <button class="btn btn-primary btn-sm hidden" id="btnResumeEve">Resume Match</button>
               <button class="btn btn-accent btn-sm" id="btnStartEve">Start Match</button>
               <button class="btn btn-sm" id="btnPauseEve">Pause</button>
               <button class="btn btn-sm" id="btnStepEve">Next Move</button>
@@ -576,7 +599,7 @@
                 </div>
               </div>
               <div class="preset-btns">
-                <button class="btn btn-accent btn-sm dl-btn" data-download="stockfish-latest"><span class="dl-btn-fill"></span><span class="dl-btn-label">Stockfish 19 · ~3600+ Elo (~78 MiB)</span></button>
+                <button class="btn btn-sm dl-btn" data-download="stockfish-latest"><span class="dl-btn-fill"></span><span class="dl-btn-label">Stockfish 19 · ~3600+ Elo (~78 MiB)</span></button>
                 <button class="btn btn-sm dl-btn" data-download="caissa-latest"><span class="dl-btn-fill"></span><span class="dl-btn-label">Caissa 2.0 · ~3550 Elo (~76 MiB)</span></button>
                 <button class="btn btn-sm dl-btn" data-download="obsidian-latest"><span class="dl-btn-fill"></span><span class="dl-btn-label">Obsidian 16.0 · ~3550 Elo (~31 MiB)</span></button>
                 <button class="btn btn-sm dl-btn" data-download="berserk-latest"><span class="dl-btn-fill"></span><span class="dl-btn-label">Berserk 14 · ~3500 Elo (~25 MiB)</span></button>
@@ -640,14 +663,22 @@
             <div class="radio-title">Always open a specific page</div>
             <div class="radio-sub">Start directly on your chosen workspace screen</div>
             <select id="startupPageSelect" class="select-full" style="margin-top:6px;">
+              <option value="play" selected>Me vs Engine (Play Bot)</option>
               <option value="analysis">Analysis Studio</option>
               <option value="mygames">My Games Database</option>
-              <option value="play">Me vs Engine</option>
               <option value="eve">Engine vs Engine</option>
               <option value="openings">Openings Explorer</option>
               <option value="endgames">Endgame Drills</option>
               <option value="engines">Engines &amp; Models</option>
             </select>
+          </div>
+        </label>
+
+        <label class="radio-card">
+          <input type="checkbox" id="chkSettingSound" checked>
+          <div>
+            <div class="radio-title">Sound Effects</div>
+            <div class="radio-sub">Play wooden piece clicks, captures, castling, and check sounds</div>
           </div>
         </label>
       </div>

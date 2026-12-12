@@ -21,3 +21,7 @@ Outputs `build\ChessStudio.exe` (standalone single-file build) and runs the core
 ```bat
 build\test_chess.exe
 ```
+
+## Android
+
+The same C++ core (`src/`), web UI (`web/`) and data (`data/`) also build into an Android app. Open the `android/` folder in Android Studio, or run `android/gradlew assembleDebug`. See [android/README.md](android/README.md).

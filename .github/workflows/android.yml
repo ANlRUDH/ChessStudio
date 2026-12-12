@@ -1,0 +1,46 @@
+name: Android APK
+
+on:
+  push:
+    paths:
+      - "android/**"
+      - "src/**"
+      - "web/**"
+      - "data/**"
+      - "tests/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/android.yml"
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      # Android Gradle plugin 8.13 needs JDK 17+; pin it instead of relying on the runner default.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Same C++ core as the Windows build, compiled for Linux: runs the original unit tests.
+      - name: Core tests (POSIX build)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q zlib1g-dev
+          cmake -S . -B build-posix -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build-posix -j
+          ./build-posix/test_chess
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          java -version
+          ./gradlew --no-daemon assembleDebug
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ChessStudio-android-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

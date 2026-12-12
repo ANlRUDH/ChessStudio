@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Same palette as web/styles.css (bg-0, bg-1 and accent variables). -->
+    <color name="cs_bg">#FF0C1015</color>
+    <color name="cs_bar">#FF121820</color>
+    <color name="cs_accent">#FF22D3EE</color>
+    <color name="ic_launcher_background">#FF222222</color>
+</resources>
