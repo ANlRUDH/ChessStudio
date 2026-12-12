@@ -1,5 +1,6 @@
 (() => {
   const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+  const $ = (id) => document.getElementById(id);
 
   const state = {
     view: "play",
@@ -159,8 +160,6 @@
     if (low.includes("lc0") || low.includes("leela")) return "lc0";
     return "custom";
   }
-
-  const $ = (id) => document.getElementById(id);
 
   const board = new window.ChessBoardWidget(
     $("boardShell"),
