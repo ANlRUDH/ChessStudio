@@ -291,7 +291,118 @@
       this.editorBrush = null;
       this.onEditorChange = null;
 
+      // Persistent DOM square cache & animation state for zero-lag interaction
+      this._sqMap = {};
+      this._gridBuilt = false;
+      this._renderedFlipped = null;
+      this._activeSelectedSq = null;
+      this._activeLegalTargets = new Set();
+      this._dragRect = null;
+      this._lastDropAnim = null;
+
+      this._ensureGrid();
       this.bindPointerEvents();
+    }
+
+    _ensureGrid() {
+      if (!this.boardEl) return;
+      if (!this._gridBuilt) {
+        this._gridBuilt = true;
+        this.boardEl.innerHTML = "";
+        for (let f = 0; f < 8; f++) {
+          for (let r = 1; r <= 8; r++) {
+            const sq = "abcdefgh"[f] + String(r);
+            const isLight = (f + (r - 1)) % 2 === 1;
+            const el = document.createElement("div");
+            el.className = `sq ${isLight ? "light" : "dark"}`;
+            el.dataset.sq = sq;
+            this._sqMap[sq] = {
+              sq,
+              el,
+              pieceEl: null,
+              pieceKey: null,
+              dotEl: null,
+              hlEl: null,
+              hlColor: null,
+              badgeEl: null,
+              badgeKey: "",
+              rankEl: null,
+              fileEl: null
+            };
+          }
+        }
+      }
+      if (this._renderedFlipped !== this.flipped) {
+        this._renderedFlipped = this.flipped;
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const rankIdx = this.flipped ? r : 7 - r;
+            const fileIdx = this.flipped ? 7 - c : c;
+            const sq = "abcdefgh"[fileIdx] + String(rankIdx + 1);
+            const rec = this._sqMap[sq];
+            this.boardEl.appendChild(rec.el);
+
+            const wantRank = c === 0 ? String(rankIdx + 1) : "";
+            if (wantRank) {
+              if (!rec.rankEl) {
+                rec.rankEl = document.createElement("span");
+                rec.rankEl.className = "coord-rank";
+                rec.el.appendChild(rec.rankEl);
+              }
+              rec.rankEl.textContent = wantRank;
+            } else if (rec.rankEl) {
+              rec.rankEl.remove();
+              rec.rankEl = null;
+            }
+
+            const wantFile = r === 7 ? "abcdefgh"[fileIdx] : "";
+            if (wantFile) {
+              if (!rec.fileEl) {
+                rec.fileEl = document.createElement("span");
+                rec.fileEl.className = "coord-file";
+                rec.el.appendChild(rec.fileEl);
+              }
+              rec.fileEl.textContent = wantFile;
+            } else if (rec.fileEl) {
+              rec.fileEl.remove();
+              rec.fileEl = null;
+            }
+          }
+        }
+      }
+    }
+
+    _updateSelectionVisuals() {
+      this._ensureGrid();
+      if (this._activeSelectedSq && this._sqMap[this._activeSelectedSq]) {
+        this._sqMap[this._activeSelectedSq].el.classList.remove("selected");
+      }
+      this._activeLegalTargets.forEach((sq) => {
+        const rec = this._sqMap[sq];
+        if (rec && rec.dotEl) {
+          rec.dotEl.remove();
+          rec.dotEl = null;
+        }
+      });
+      this._activeLegalTargets.clear();
+
+      this._activeSelectedSq = this.selectedSq;
+      if (!this.selectedSq) return;
+      const selRec = this._sqMap[this.selectedSq];
+      if (selRec) selRec.el.classList.add("selected");
+
+      for (let i = 0; i < this.legalMoves.length; i++) {
+        const m = this.legalMoves[i];
+        if (m.from !== this.selectedSq || this._activeLegalTargets.has(m.to)) continue;
+        this._activeLegalTargets.add(m.to);
+        const rec = this._sqMap[m.to];
+        if (rec) {
+          const dot = document.createElement("div");
+          dot.className = rec.pieceKey ? "legal-ring" : "legal-dot";
+          rec.el.appendChild(dot);
+          rec.dotEl = dot;
+        }
+      }
     }
 
     setEditorMode(active, onChange = null) {
@@ -368,15 +479,25 @@
 
     setBadge(badge) {
       this.badge = badge && badge.symbol ? badge : null;
-      this.boardEl.querySelectorAll(".sq-badge").forEach((el) => el.remove());
-      if (!this.badge || !this.badge.sq) return;
-      const sqEl = this.boardEl.querySelector(`[data-sq="${this.badge.sq}"]`);
-      if (!sqEl) return;
-      const b = document.createElement("span");
-      b.className = "sq-badge";
-      b.style.background = badgeColor(this.badge.class);
-      b.textContent = this.badge.symbol;
-      sqEl.appendChild(b);
+      Object.values(this._sqMap).forEach((rec) => {
+        const want = (this.badge && this.badge.sq === rec.sq && this.badge.symbol)
+          ? `${this.badge.symbol}|${this.badge.class || ""}`
+          : "";
+        if (want === rec.badgeKey) return;
+        rec.badgeKey = want;
+        if (rec.badgeEl) {
+          rec.badgeEl.remove();
+          rec.badgeEl = null;
+        }
+        if (want) {
+          const b = document.createElement("span");
+          b.className = "sq-badge";
+          b.style.background = badgeColor(this.badge.class);
+          b.textContent = this.badge.symbol;
+          rec.el.appendChild(b);
+          rec.badgeEl = b;
+        }
+      });
     }
 
     setPremoveMode(side) {
@@ -418,7 +539,7 @@
           this.userArrows = [];
           this.userHighlights = {};
           this.renderUserArrows();
-          this.render();
+          this._syncUserHighlights();
         }
 
         if (!this.interactive) return;
@@ -435,6 +556,7 @@
             return;
           }
           if (pieceChar) {
+            this._dragRect = this.boardShell.getBoundingClientRect();
             this.dragState = {
               fromSq: sq,
               pieceKey: pieceKeyFromChar(pieceChar),
@@ -443,11 +565,14 @@
               startY: ev.clientY,
               active: false,
               ghostEl: null,
+              hoverSq: null,
+              legalTargets: null,
+              wasSelected: this.selectedSq === sq,
               isEditor: true
             };
           } else if (this.selectedSq) {
             this.selectedSq = null;
-            this.render();
+            this._updateSelectionVisuals();
           }
           return;
         }
@@ -461,6 +586,12 @@
 
         if (isWaitingForEnginePremove) {
           if (isOurs) {
+            this._dragRect = this.boardShell.getBoundingClientRect();
+            const wasSelected = this.selectedSq === sq;
+            if (!wasSelected) {
+              this.selectedSq = sq;
+              this._updateSelectionVisuals();
+            }
             this.dragState = {
               fromSq: sq,
               pieceKey: pieceKeyFromChar(pieceChar),
@@ -468,6 +599,9 @@
               startY: ev.clientY,
               active: false,
               ghostEl: null,
+              hoverSq: null,
+              legalTargets: null,
+              wasSelected,
               isPremove: true
             };
           } else if (this.selectedSq && this.selectedSq !== sq) {
@@ -477,12 +611,22 @@
           } else {
             this.clearPremove();
             this.selectedSq = null;
-            this.render();
+            this._updateSelectionVisuals();
           }
           return;
         }
 
         if (isOurs) {
+          this._dragRect = this.boardShell.getBoundingClientRect();
+          const wasSelected = this.selectedSq === sq;
+          if (!wasSelected) {
+            this.selectedSq = sq;
+            this._updateSelectionVisuals();
+          }
+          const lt = new Set();
+          for (let i = 0; i < this.legalMoves.length; i++) {
+            if (this.legalMoves[i].from === sq) lt.add(this.legalMoves[i].to);
+          }
           this.dragState = {
             fromSq: sq,
             pieceKey: pieceKeyFromChar(pieceChar),
@@ -490,6 +634,9 @@
             startY: ev.clientY,
             active: false,
             ghostEl: null,
+            hoverSq: null,
+            legalTargets: lt,
+            wasSelected,
             isPremove: false
           };
         } else if (this.selectedSq) {
@@ -498,7 +645,7 @@
             this.dispatchMoveChoices(matching);
           } else {
             this.selectedSq = null;
-            this.render();
+            this._updateSelectionVisuals();
           }
         }
       });
@@ -513,32 +660,88 @@
           return;
         }
 
-        if (!this.dragState) return;
-        const dist = Math.hypot(ev.clientX - this.dragState.startX, ev.clientY - this.dragState.startY);
-        if (!this.dragState.active && dist > 5) {
-          this.dragState.active = true;
-          this.selectedSq = this.dragState.fromSq;
-          this.render();
+        const ds = this.dragState;
+        if (!ds) return;
+        const dist = Math.hypot(ev.clientX - ds.startX, ev.clientY - ds.startY);
+        if (!ds.active && dist > 4) {
+          ds.active = true;
+          if (this.selectedSq !== ds.fromSq) {
+            this.selectedSq = ds.fromSq;
+            this._updateSelectionVisuals();
+          }
 
-          const originPiece = this.boardEl.querySelector(`[data-sq="${this.dragState.fromSq}"] .piece-svg`);
-          if (originPiece) originPiece.classList.add("is-dragging-origin");
+          const originRec = this._sqMap[ds.fromSq];
+          if (originRec && originRec.pieceEl) {
+            originRec.pieceEl.classList.add("is-dragging-origin");
+          }
 
-          const sqSize = this.boardShell.getBoundingClientRect().width / 8;
+          const rect = this._dragRect || this.boardShell.getBoundingClientRect();
+          const sqSize = rect.width / 8;
           const ghost = document.createElementNS("http://www.w3.org/2000/svg", "svg");
           ghost.setAttribute("viewBox", "0 0 45 45");
-          ghost.setAttribute("width", String(Math.round(sqSize * 0.92)));
-          ghost.setAttribute("height", String(Math.round(sqSize * 0.92)));
-          ghost.classList.add("drag-ghost");
-          ghost.innerHTML = PIECE_SVGS[this.dragState.pieceKey] || "";
+          ghost.setAttribute("width", String(Math.round(sqSize * 0.94)));
+          ghost.setAttribute("height", String(Math.round(sqSize * 0.94)));
+          ghost.classList.add("drag-ghost", "piece-svg", ds.pieceKey && ds.pieceKey[0] === "w" ? "piece-w" : "piece-b");
+          ghost.innerHTML = PIECE_SVGS[ds.pieceKey] || "";
           document.body.appendChild(ghost);
-          this.dragState.ghostEl = ghost;
+          ds.ghostEl = ghost;
         }
 
-        if (this.dragState.active && this.dragState.ghostEl) {
-          this.dragState.ghostEl.style.left = `${ev.clientX}px`;
-          this.dragState.ghostEl.style.top = `${ev.clientY}px`;
+        if (ds.active && ds.ghostEl) {
+          ds.ghostEl.style.transform = `translate3d(${ev.clientX}px, ${ev.clientY}px, 0) translate(-50%, -50%) scale(1.16)`;
+          const hoverSq = this.squareAtPoint(ev.clientX, ev.clientY, this._dragRect);
+          if (hoverSq !== ds.hoverSq) {
+            if (ds.hoverSq && this._sqMap[ds.hoverSq]) {
+              this._sqMap[ds.hoverSq].el.classList.remove("drag-target");
+            }
+            ds.hoverSq = hoverSq;
+            if (hoverSq && this._sqMap[hoverSq] && (!ds.legalTargets || ds.legalTargets.has(hoverSq))) {
+              if (hoverSq !== ds.fromSq) {
+                this._sqMap[hoverSq].el.classList.add("drag-target");
+              }
+            }
+          }
         }
       });
+
+      const snapBackGhost = (ds) => {
+        if (!ds.ghostEl) return;
+        const rect = this._dragRect || this.boardShell.getBoundingClientRect();
+        const c = this.sqCenter(ds.fromSq);
+        const tx = rect.left + (c.x / 800) * rect.width;
+        const ty = rect.top + (c.y / 800) * rect.height;
+        const ghost = ds.ghostEl;
+        const fromOrigin = () => {
+          ghost.remove();
+          const originRec = this._sqMap[ds.fromSq];
+          if (originRec && originRec.pieceEl) {
+            originRec.pieceEl.classList.remove("is-dragging-origin");
+          }
+        };
+        if (ghost.animate) {
+          const anim = ghost.animate(
+            [
+              { transform: ghost.style.transform || `translate3d(${tx}px, ${ty}px, 0) translate(-50%, -50%) scale(1.16)` },
+              { transform: `translate3d(${tx}px, ${ty}px, 0) translate(-50%, -50%) scale(1)` }
+            ],
+            { duration: 115, easing: "cubic-bezier(0.2, 0.9, 0.3, 1)" }
+          );
+          anim.onfinish = fromOrigin;
+          anim.oncancel = fromOrigin;
+        } else {
+          fromOrigin();
+        }
+      };
+
+      const clearDragUi = (ds) => {
+        if (ds.hoverSq && this._sqMap[ds.hoverSq]) {
+          this._sqMap[ds.hoverSq].el.classList.remove("drag-target");
+        }
+        const originRec = this._sqMap[ds.fromSq];
+        if (originRec && originRec.pieceEl) {
+          originRec.pieceEl.classList.remove("is-dragging-origin");
+        }
+      };
 
       const finishPointer = (ev) => {
         if (this.rightDrag && ev.button === 2) {
@@ -547,7 +750,7 @@
             if (this.userHighlights[endSq]) delete this.userHighlights[endSq];
             else this.userHighlights[endSq] = this.rightDrag.hlColor;
             this.rightDrag = null;
-            this.render();
+            this._syncUserHighlights();
             this.renderUserArrows();
           } else {
             const idx = this.userArrows.findIndex(
@@ -565,15 +768,16 @@
         const ds = this.dragState;
         this.dragState = null;
 
-        if (ds.ghostEl) {
-          ds.ghostEl.remove();
+        const dropSq = this.squareAtPoint(ev.clientX, ev.clientY, this._dragRect);
+        if (ds.hoverSq && this._sqMap[ds.hoverSq]) {
+          this._sqMap[ds.hoverSq].el.classList.remove("drag-target");
         }
 
-        const dropSq = this.squareAtPoint(ev.clientX, ev.clientY);
         if (ds.isEditor) {
+          if (ds.ghostEl) ds.ghostEl.remove();
+          clearDragUi(ds);
           if (ds.active) {
             if (!dropSq) {
-              // Dragged piece off the board -> delete it
               this._applyEditorEdit((g) => { delete g[ds.fromSq]; }, "capture");
             } else if (dropSq !== ds.fromSq) {
               this._applyEditorEdit((g) => {
@@ -582,16 +786,18 @@
               }, "move");
             } else {
               this.selectedSq = null;
-              this.render();
+              this._updateSelectionVisuals();
             }
           } else {
             this.selectedSq = null;
-            this.render();
+            this._updateSelectionVisuals();
           }
           return;
         }
 
         if (ds.isPremove) {
+          if (ds.ghostEl) ds.ghostEl.remove();
+          clearDragUi(ds);
           if (ds.active) {
             if (dropSq && dropSq !== ds.fromSq) {
               this.premove = { from: ds.fromSq, to: dropSq };
@@ -599,13 +805,10 @@
             this.selectedSq = null;
             this.render();
           } else {
-            if (this.selectedSq && this.selectedSq !== ds.fromSq) {
-              this.premove = { from: this.selectedSq, to: ds.fromSq };
+            if (ds.wasSelected) {
               this.selectedSq = null;
-            } else {
-              this.selectedSq = (this.selectedSq === ds.fromSq) ? null : ds.fromSq;
+              this._updateSelectionVisuals();
             }
-            this.render();
           }
           return;
         }
@@ -614,37 +817,48 @@
           if (dropSq && dropSq !== ds.fromSq) {
             const matching = this.legalMoves.filter((m) => m.from === ds.fromSq && m.to === dropSq);
             if (matching.length > 0) {
+              if (ds.ghostEl) ds.ghostEl.remove();
+              clearDragUi(ds);
+              this._lastDropAnim = {
+                from: ds.fromSq,
+                to: dropSq,
+                clientX: ev.clientX,
+                clientY: ev.clientY,
+                time: performance.now()
+              };
               this.dispatchMoveChoices(matching);
               return;
             }
           }
           this.selectedSq = null;
-          this.render();
+          this._updateSelectionVisuals();
+          snapBackGhost(ds);
         } else {
-          if (this.selectedSq && this.selectedSq !== ds.fromSq) {
-            const matching = this.legalMoves.filter((m) => m.from === this.selectedSq && m.to === ds.fromSq);
-            if (matching.length > 0) {
-              this.dispatchMoveChoices(matching);
-              return;
-            }
+          if (ds.ghostEl) ds.ghostEl.remove();
+          clearDragUi(ds);
+          if (ds.wasSelected) {
+            this.selectedSq = null;
+            this._updateSelectionVisuals();
           }
-          this.selectedSq = (this.selectedSq === ds.fromSq) ? null : ds.fromSq;
-          this.render();
         }
       };
 
       window.addEventListener("pointerup", finishPointer);
       window.addEventListener("pointercancel", () => {
-        if (this.dragState && this.dragState.ghostEl) this.dragState.ghostEl.remove();
+        if (this.dragState) {
+          if (this.dragState.ghostEl) this.dragState.ghostEl.remove();
+          clearDragUi(this.dragState);
+        }
         this.dragState = null;
         this.rightDrag = null;
+        this._dragRect = null;
         this.renderUserArrows();
       });
     }
 
-    squareAtPoint(clientX, clientY) {
-      const rect = this.boardShell.getBoundingClientRect();
-      if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) {
+    squareAtPoint(clientX, clientY, cachedRect = null) {
+      const rect = cachedRect || this.boardShell.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) {
         return null;
       }
       const col = Math.min(7, Math.max(0, Math.floor(((clientX - rect.left) / rect.width) * 8)));
@@ -657,6 +871,45 @@
     setState({ fen, legalMoves, lastMove, inCheck, badge, animate = true }) {
       const prevFen = this.fen;
       const fx = (animate && prevFen !== fen && lastMove) ? detectMoveFx(prevFen, fen, lastMove) : null;
+      if (fx && this._lastDropAnim &&
+          this._lastDropAnim.from === fx.from &&
+          this._lastDropAnim.to === fx.to &&
+          (performance.now() - this._lastDropAnim.time) < 450) {
+        fx.dropPoint = { x: this._lastDropAnim.clientX, y: this._lastDropAnim.clientY };
+        this._lastDropAnim = null;
+      } else if (fx) {
+        this._lastDropAnim = null;
+      }
+
+      // Preserve the exact DOM <svg> node of the moving piece across squares so Chromium
+      // keeps its GPU rasterization warm during the slide animation (zero frame stutter).
+      if (fx && fx.from && fx.to && this._sqMap[fx.from] && this._sqMap[fx.to]) {
+        const nextGrid = parseFenBoard(fen);
+        const movedKey = pieceKeyFromChar(nextGrid[fx.to]);
+        const fromRec = this._sqMap[fx.from];
+        const toRec = this._sqMap[fx.to];
+        if (fromRec.pieceEl && movedKey && fromRec.pieceKey === movedKey) {
+          if (toRec.pieceEl) toRec.pieceEl.remove();
+          toRec.pieceEl = fromRec.pieceEl;
+          toRec.pieceKey = movedKey;
+          toRec.el.appendChild(toRec.pieceEl);
+          fromRec.pieceEl = null;
+          fromRec.pieceKey = null;
+        }
+        if (fx.type === "castle" && fx.rookFrom && fx.rookTo && this._sqMap[fx.rookFrom] && this._sqMap[fx.rookTo]) {
+          const rFrom = this._sqMap[fx.rookFrom];
+          const rTo = this._sqMap[fx.rookTo];
+          const rKey = pieceKeyFromChar(nextGrid[fx.rookTo]);
+          if (rFrom.pieceEl && rKey && rFrom.pieceKey === rKey) {
+            if (rTo.pieceEl) rTo.pieceEl.remove();
+            rTo.pieceEl = rFrom.pieceEl;
+            rTo.pieceKey = rKey;
+            rTo.el.appendChild(rTo.pieceEl);
+            rFrom.pieceEl = null;
+            rFrom.pieceKey = null;
+          }
+        }
+      }
 
       this.fen = fen;
       this.legalMoves = legalMoves || [];
@@ -711,6 +964,9 @@
     }
 
     drawArrowSvg(svgEl, list, prefix) {
+      const key = list.map((a) => `${a.from}-${a.to}-${a.color || ""}-${a.opacity ?? ""}-${a.width || ""}`).join("|");
+      if (svgEl._lastArrowKey === key) return;
+      svgEl._lastArrowKey = key;
       if (!list.length) {
         svgEl.innerHTML = "";
         return;
@@ -770,36 +1026,80 @@
       this.drawArrowSvg(this.userArrowEl, list, "usr-ah");
     }
 
+    _syncUserHighlights() {
+      Object.values(this._sqMap).forEach((rec) => {
+        const want = this.userHighlights[rec.sq] || null;
+        if (want === rec.hlColor) return;
+        rec.hlColor = want;
+        if (want) {
+          if (!rec.hlEl) {
+            rec.hlEl = document.createElement("div");
+            rec.hlEl.className = "sq-user-hl";
+            rec.el.appendChild(rec.hlEl);
+          }
+          rec.hlEl.style.background = want;
+        } else if (rec.hlEl) {
+          rec.hlEl.remove();
+          rec.hlEl = null;
+        }
+      });
+    }
+
     playMoveAnimation(fx) {
-      const sqSize = this.boardShell.getBoundingClientRect().width / 8;
+      const rect = this.boardShell.getBoundingClientRect();
+      const sqSize = rect.width / 8;
       if (!sqSize) return;
 
-      // Flush layout once after render() so newly created piece SVGs animate reliably.
-      void this.boardEl.offsetWidth;
-
-      const animateSlide = (fromSq, toSq, extraStyle = null) => {
-        const targetEl = this.boardEl.querySelector(`[data-sq="${toSq}"] .piece-svg`);
+      const animateSlide = (fromSq, toSq, extraStyle = null, dropPoint = null) => {
+        const rec = this._sqMap[toSq];
+        const targetEl = rec && rec.pieceEl ? rec.pieceEl : this.boardEl.querySelector(`[data-sq="${toSq}"] .piece-svg`);
         if (!targetEl || !targetEl.animate) return;
-        const p1 = this.sqCenter(fromSq);
-        const p2 = this.sqCenter(toSq);
-        const dx = (p1.col - p2.col) * sqSize;
-        const dy = (p1.row - p2.row) * sqSize;
 
-        if (extraStyle === "knight") {
-          targetEl.animate([
-            { transform: `translate(${dx}px, ${dy}px) scale(1)` },
-            { transform: `translate(${dx * 0.4}px, ${dy * 0.4 - 16}px) scale(1.22)` },
-            { transform: "translate(0, 0) scale(1)" }
-          ], { duration: 215, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+        let dx = 0;
+        let dy = 0;
+        let dur = 195;
+        let easing = "cubic-bezier(0.22, 1, 0.36, 1)";
+        let startScale = 1;
+
+        if (dropPoint) {
+          const p2 = this.sqCenter(toSq);
+          const centerX = rect.left + (p2.x / 800) * rect.width;
+          const centerY = rect.top + (p2.y / 800) * rect.height;
+          dx = dropPoint.x - centerX;
+          dy = dropPoint.y - centerY;
+          dur = 90;
+          easing = "cubic-bezier(0.2, 0.9, 0.3, 1)";
+          startScale = 1.12;
+          if (Math.hypot(dx, dy) < 2 && startScale === 1) return;
         } else {
-          targetEl.animate([
-            { transform: `translate(${dx}px, ${dy}px)` },
-            { transform: "translate(0, 0)" }
-          ], { duration: 165, easing: "cubic-bezier(0.2, 0.85, 0.25, 1)" });
+          const p1 = this.sqCenter(fromSq);
+          const p2 = this.sqCenter(toSq);
+          dx = (p1.col - p2.col) * sqSize;
+          dy = (p1.row - p2.row) * sqSize;
         }
+
+        targetEl.getAnimations().forEach((a) => a.cancel());
+        targetEl.classList.add("animating");
+
+        let anim;
+        if (!dropPoint && extraStyle === "knight") {
+          anim = targetEl.animate([
+            { transform: `translate3d(${dx}px, ${dy}px, 0) scale(1)` },
+            { transform: `translate3d(${dx * 0.4}px, ${dy * 0.4 - 16}px, 0) scale(1.22)` },
+            { transform: "translate3d(0, 0, 0) scale(1)" }
+          ], { duration: 225, easing });
+        } else {
+          anim = targetEl.animate([
+            { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${startScale})` },
+            { transform: "translate3d(0, 0, 0) scale(1)" }
+          ], { duration: dur, easing });
+        }
+        const clean = () => targetEl.classList.remove("animating");
+        anim.onfinish = clean;
+        anim.oncancel = clean;
       };
 
-      animateSlide(fx.from, fx.to, fx.pieceType === "n" && fx.type === "capture" ? "knight" : null);
+      animateSlide(fx.from, fx.to, fx.pieceType === "n" && fx.type === "capture" ? "knight" : null, fx.dropPoint || null);
       if (fx.type === "castle") {
         animateSlide(fx.rookFrom, fx.rookTo);
       }
@@ -885,81 +1185,41 @@
     }
 
     render() {
+      this._ensureGrid();
       const grid = parseFenBoard(this.fen);
-      const targetsForSelected = new Set(
-        this.selectedSq
-          ? this.legalMoves.filter((m) => m.from === this.selectedSq).map((m) => m.to)
-          : []
-      );
 
-      this.boardEl.innerHTML = "";
-      for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
-          const rankIdx = this.flipped ? r : 7 - r;
-          const fileIdx = this.flipped ? 7 - c : c;
-          const sq = "abcdefgh"[fileIdx] + String(rankIdx + 1);
-          const isLight = (fileIdx + rankIdx) % 2 === 1;
+      Object.values(this._sqMap).forEach((rec) => {
+        const sq = rec.sq;
+        const wantLast = !!(this.lastMove && (this.lastMove.from === sq || this.lastMove.to === sq));
+        const wantPremove = !!(this.premove && (this.premove.from === sq || this.premove.to === sq));
+        const wantCheck = this.checkSq === sq;
 
-          const sqEl = document.createElement("div");
-          sqEl.className = `sq ${isLight ? "light" : "dark"}`;
-          sqEl.dataset.sq = sq;
+        rec.el.classList.toggle("last-move", wantLast);
+        rec.el.classList.toggle("premove-sq", wantPremove);
+        rec.el.classList.toggle("in-check", wantCheck);
 
-          if (this.lastMove && (this.lastMove.from === sq || this.lastMove.to === sq)) {
-            sqEl.classList.add("last-move");
+        const pieceChar = grid[sq];
+        const nextKey = pieceChar ? pieceKeyFromChar(pieceChar) : null;
+        if (nextKey !== rec.pieceKey) {
+          rec.pieceKey = nextKey;
+          if (rec.pieceEl) {
+            rec.pieceEl.remove();
+            rec.pieceEl = null;
           }
-          if (this.premove && (this.premove.from === sq || this.premove.to === sq)) {
-            sqEl.classList.add("premove-sq");
-          }
-          if (this.selectedSq === sq) sqEl.classList.add("selected");
-          if (this.checkSq === sq) sqEl.classList.add("in-check");
-
-          if (this.userHighlights[sq]) {
-            const hl = document.createElement("div");
-            hl.className = "sq-user-hl";
-            hl.style.background = this.userHighlights[sq];
-            sqEl.appendChild(hl);
-          }
-
-          if (c === 0) {
-            const lbl = document.createElement("span");
-            lbl.className = "coord-rank";
-            lbl.textContent = String(rankIdx + 1);
-            sqEl.appendChild(lbl);
-          }
-          if (r === 7) {
-            const lbl = document.createElement("span");
-            lbl.className = "coord-file";
-            lbl.textContent = "abcdefgh"[fileIdx];
-            sqEl.appendChild(lbl);
-          }
-
-          const pieceChar = grid[sq];
-          if (pieceChar) {
-            const key = pieceKeyFromChar(pieceChar);
+          if (nextKey) {
             const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
             svg.setAttribute("viewBox", "0 0 45 45");
-            svg.classList.add("piece-svg", key && key[0] === "w" ? "piece-w" : "piece-b");
-            svg.innerHTML = PIECE_SVGS[key] || "";
-            sqEl.appendChild(svg);
+            svg.classList.add("piece-svg", nextKey[0] === "w" ? "piece-w" : "piece-b");
+            svg.innerHTML = PIECE_SVGS[nextKey] || "";
+            rec.el.appendChild(svg);
+            rec.pieceEl = svg;
           }
-
-          if (targetsForSelected.has(sq)) {
-            const indicator = document.createElement("div");
-            indicator.className = pieceChar ? "legal-ring" : "legal-dot";
-            sqEl.appendChild(indicator);
-          }
-
-          if (this.badge && this.badge.sq === sq && this.badge.symbol) {
-            const b = document.createElement("span");
-            b.className = "sq-badge";
-            b.style.background = badgeColor(this.badge.class);
-            b.textContent = this.badge.symbol;
-            sqEl.appendChild(b);
-          }
-
-          this.boardEl.appendChild(sqEl);
         }
-      }
+      });
+
+      this._syncUserHighlights();
+      this._updateSelectionVisuals();
+      this.setBadge(this.badge);
       this.renderArrows();
       this.renderUserArrows();
     }

@@ -198,6 +198,93 @@
     return state.moves[state.ply - 1].fen;
   }
 
+  function applyMoveToFenLocal(fen, mv) {
+    if (!fen || !mv || !mv.uci || mv.uci.length < 4) return null;
+    const parts = fen.trim().split(/\s+/);
+    if (parts.length < 4) return null;
+    const ranks = parts[0].split("/");
+    if (ranks.length !== 8) return null;
+    const grid = {};
+    for (let r = 0; r < 8; r++) {
+      let f = 0;
+      for (const ch of ranks[r]) {
+        if (ch >= "1" && ch <= "8") f += Number(ch);
+        else { grid["abcdefgh"[f] + String(8 - r)] = ch; f++; }
+      }
+    }
+    const from = mv.uci.slice(0, 2);
+    const to = mv.uci.slice(2, 4);
+    const promo = mv.promo || (mv.uci.length > 4 ? mv.uci[4] : "");
+    const piece = grid[from];
+    if (!piece) return null;
+
+    const stm = parts[1];
+    const castling = parts[2] || "-";
+    const ep = parts[3] || "-";
+    let half = Number(parts[4] || 0);
+    let full = Number(parts[5] || 1);
+
+    const pt = piece.toLowerCase();
+    const isCapture = Boolean(grid[to]) || (pt === "p" && to === ep);
+
+    if (pt === "p" && to === ep && !grid[to]) {
+      delete grid[to[0] + from[1]];
+    }
+
+    if (pt === "k") {
+      const fFrom = from.charCodeAt(0) - 97;
+      const fTo = to.charCodeAt(0) - 97;
+      if (Math.abs(fTo - fFrom) === 2) {
+        const rkFrom = (fTo > fFrom ? "h" : "a") + from[1];
+        const rkTo = (fTo > fFrom ? "f" : "d") + from[1];
+        if (grid[rkFrom]) {
+          grid[rkTo] = grid[rkFrom];
+          delete grid[rkFrom];
+        }
+      }
+    }
+
+    delete grid[from];
+    grid[to] = promo ? (stm === "w" ? promo.toUpperCase() : promo.toLowerCase()) : piece;
+
+    let nextCastle = castling === "-" ? "" : castling;
+    if (nextCastle) {
+      if (piece === "K") nextCastle = nextCastle.replace(/[KQ]/g, "");
+      if (piece === "k") nextCastle = nextCastle.replace(/[kq]/g, "");
+      if (from === "h1" || to === "h1") nextCastle = nextCastle.replace("K", "");
+      if (from === "a1" || to === "a1") nextCastle = nextCastle.replace("Q", "");
+      if (from === "h8" || to === "h8") nextCastle = nextCastle.replace("k", "");
+      if (from === "a8" || to === "a8") nextCastle = nextCastle.replace("q", "");
+    }
+    if (!nextCastle) nextCastle = "-";
+
+    let nextEp = "-";
+    if (pt === "p" && Math.abs(Number(to[1]) - Number(from[1])) === 2) {
+      nextEp = from[0] + String((Number(from[1]) + Number(to[1])) / 2);
+    }
+
+    half = (pt === "p" || isCapture) ? 0 : (half + 1);
+    if (stm === "b") full += 1;
+    const nextStm = stm === "w" ? "b" : "w";
+
+    const outRanks = [];
+    for (let r = 8; r >= 1; r--) {
+      let row = "";
+      let empty = 0;
+      for (let f = 0; f < 8; f++) {
+        const p = grid["abcdefgh"[f] + String(r)];
+        if (!p) empty++;
+        else {
+          if (empty > 0) { row += String(empty); empty = 0; }
+          row += p;
+        }
+      }
+      if (empty > 0) row += String(empty);
+      outRanks.push(row);
+    }
+    return `${outRanks.join("/")} ${nextStm} ${nextCastle} ${nextEp} ${half} ${full}`;
+  }
+
   function isGameOver() {
     return Boolean(state.checkmate || state.stalemate || state.insufficient || state.threefold || state.fiftyMove || state.timeoutSide);
   }
@@ -798,24 +885,49 @@
 
   async function commitMoveOnBoard(mv) {
     const beforeFen = currentFen();
-    const nextMoves = state.moves.slice(0, state.ply).map((m) => m.uci).concat([mv.uci]);
-    const parsed = await apiPost("/api/pgn/parse", {
-      pgn: `[FEN "${state.startFen}"]\n` + nextMoves.join(" ")
-    });
-    const last = parsed.moves && parsed.moves[parsed.moves.length - 1];
-    if (!last) return false;
+    let uci = mv.uci;
+    let san = mv.san || "";
+    let nextFen = applyMoveToFenLocal(beforeFen, mv);
 
-    const evalDisp = state.pendingMove && state.pendingMove.uci === mv.uci ? state.pendingMove.evalDisplay : null;
-    const winPct = state.pendingMove && state.pendingMove.uci === mv.uci ? state.pendingMove.winPct : null;
-    applyMoveLocally({ uci: last.uci, san: last.san, from: last.uci.slice(0, 2), to: last.uci.slice(2, 4) }, last.fen, evalDisp, winPct);
+    if (!nextFen || !san) {
+      const nextMoves = state.moves.slice(0, state.ply).map((m) => m.uci).concat([mv.uci]);
+      const parsed = await apiPost("/api/pgn/parse", {
+        pgn: `[FEN "${state.startFen}"]\n` + nextMoves.join(" ")
+      });
+      const last = parsed.moves && parsed.moves[parsed.moves.length - 1];
+      if (!last) return false;
+      uci = last.uci;
+      san = last.san;
+      nextFen = last.fen;
+    }
+
+    const from = uci.slice(0, 2);
+    const to = uci.slice(2, 4);
+    const promo = mv.promo || (uci.length > 4 ? uci[4] : undefined);
+    const evalDisp = state.pendingMove && state.pendingMove.uci === uci ? state.pendingMove.evalDisplay : null;
+    const winPct = state.pendingMove && state.pendingMove.uci === uci ? state.pendingMove.winPct : null;
+
+    applyMoveLocally({ uci, san, from, to, promo }, nextFen, evalDisp, winPct);
     clearPendingGuidedMove();
+    state.legalMoves = [];
+    // Instant 0ms board transition & animation before syncing engine/legal_moves in background
+    board.setState({
+      fen: nextFen,
+      legalMoves: [],
+      lastMove: { from, to, promo },
+      inCheck: san.endsWith("+") || san.endsWith("#"),
+      badge: null,
+      animate: true
+    });
+    renderMovesList();
+    renderCapturedAndMaterial();
+
     const plyIdx = state.moves.length - 1;
-    await syncPosition(!state.eveMode, true);
+    await syncPosition(!state.eveMode, false);
     if (state.view === "analysis" && !state.searchPaused) {
-      enqueueMoveClassification(plyIdx, beforeFen, last.uci, "");
+      enqueueMoveClassification(plyIdx, beforeFen, uci, "");
     } else if (state.playMode && (state.playShowEvalBar || state.playShowEvalGraph)) {
-      // Queue classification slightly after bot reply starts if human moved
-      setTimeout(() => enqueueMoveClassification(plyIdx, beforeFen, last.uci, state.playEngineId), 20);
+      setTimeout(() => enqueueMoveClassification(plyIdx, beforeFen, uci, state.playEngineId), 20);
     }
     if (state.playMode) savePlaySession();
     return true;
@@ -935,15 +1047,29 @@
     }
 
     const beforeEngineFen = currentFen();
+    const botFrom = res.uci.slice(0, 2);
+    const botTo = res.uci.slice(2, 4);
+    const botPromo = res.uci.length > 4 ? res.uci[4] : undefined;
     applyMoveLocally({
       uci: res.uci,
       san: res.san,
-      from: res.uci.slice(0, 2),
-      to: res.uci.slice(2, 4)
+      from: botFrom,
+      to: botTo,
+      promo: botPromo
     }, res.fen, res.eval_display || null, typeof res.win_pct === "number" ? res.win_pct : null);
     creditClockIncrement(stm);
+    board.setState({
+      fen: res.fen,
+      legalMoves: [],
+      lastMove: { from: botFrom, to: botTo, promo: botPromo },
+      inCheck: (res.san || "").endsWith("+") || (res.san || "").endsWith("#"),
+      badge: null,
+      animate: true
+    });
+    renderMovesList();
+    renderCapturedAndMaterial();
     const botPlyIdx = state.moves.length - 1;
-    await syncPosition(true, true);
+    await syncPosition(true, false);
     if (state.playMode && (state.playShowEvalBar || state.playShowEvalGraph)) {
       enqueueMoveClassification(botPlyIdx, beforeEngineFen, res.uci, state.playEngineId);
     }
@@ -1016,13 +1142,27 @@
       return;
     }
 
+    const eveFrom = res.uci.slice(0, 2);
+    const eveTo = res.uci.slice(2, 4);
+    const evePromo = res.uci.length > 4 ? res.uci[4] : undefined;
     applyMoveLocally({
       uci: res.uci,
       san: res.san,
-      from: res.uci.slice(0, 2),
-      to: res.uci.slice(2, 4)
+      from: eveFrom,
+      to: eveTo,
+      promo: evePromo
     }, res.fen, res.eval_display || null, typeof res.win_pct === "number" ? res.win_pct : null);
-    await syncPosition(false, true);
+    board.setState({
+      fen: res.fen,
+      legalMoves: [],
+      lastMove: { from: eveFrom, to: eveTo, promo: evePromo },
+      inCheck: (res.san || "").endsWith("+") || (res.san || "").endsWith("#"),
+      badge: null,
+      animate: true
+    });
+    renderMovesList();
+    renderCapturedAndMaterial();
+    await syncPosition(false, false);
     saveEveSession();
     if (isGameOver()) state.savedEveSession = null;
 
@@ -1120,6 +1260,17 @@
     state.ply = clamped;
     state.pvByEngine = {};
     await syncPosition(!state.eveMode, false);
+  }
+
+  let pvRafPending = false;
+  function scheduleBestLinesRender() {
+    if (pvRafPending) return;
+    pvRafPending = true;
+    const raf = window.requestAnimationFrame || ((cb) => setTimeout(cb, 16));
+    raf(() => {
+      pvRafPending = false;
+      renderBestLines();
+    });
   }
 
   function renderBestLines() {
@@ -2089,7 +2240,7 @@
         if (state.playMode && !state.playShowEvalBar && !state.playShowEvalGraph) return;
         if (state.suggMode === "single" && state.singleEngineId && msg.engine_id !== state.singleEngineId) return;
         state.pvByEngine[msg.engine_id] = msg;
-        renderBestLines();
+        scheduleBestLinesRender();
       } else if (msg.type === "download") {
         updateDownloadButtonProgress(msg);
         if (!msg.active) {
@@ -2361,13 +2512,12 @@
               dragGhost.setAttribute("viewBox", "0 0 45 45");
               dragGhost.setAttribute("width", String(Math.round(sqSize * 0.92)));
               dragGhost.setAttribute("height", String(Math.round(sqSize * 0.92)));
-              dragGhost.classList.add("drag-ghost");
+              dragGhost.classList.add("drag-ghost", "piece-svg", rowDef.color === "w" ? "piece-w" : "piece-b");
               dragGhost.innerHTML = svgs[key] || "";
               document.body.appendChild(dragGhost);
             }
             if (dragging && dragGhost) {
-              dragGhost.style.left = `${mev.clientX}px`;
-              dragGhost.style.top = `${mev.clientY}px`;
+              dragGhost.style.transform = `translate3d(${mev.clientX}px, ${mev.clientY}px, 0) translate(-50%, -50%) scale(1.14)`;
             }
           };
 
