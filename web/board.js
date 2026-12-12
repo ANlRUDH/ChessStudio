@@ -169,6 +169,8 @@
         this.tone(392, 392, 0.26, "triangle", 0.16, 0.12);
       } else if (kind === "error") {
         this.tone(210, 145, 0.11, "sawtooth", 0.12, 0);
+      } else if (kind === "premove") {
+        this.tone(160, 110, 0.045, "triangle", 0.13);
       }
     }
   }
@@ -286,12 +288,12 @@
       this.dragState = null;
       this.rightDrag = null;
       this.premoveSide = null; // "w" | "b" | null
-      this.premove = null;     // { from, to }
+      this.premoves = [];      // [{ from, to, promo? }] (Chess.com multi-premove queue)
       this.editorMode = false;
       this.editorBrush = null;
       this.onEditorChange = null;
 
-      // Persistent DOM square cache & animation state for zero-lag interaction
+      // Persistent DOM square cache & animation state for zero-lag 120Hz interaction
       this._sqMap = {};
       this._gridBuilt = false;
       this._renderedFlipped = null;
@@ -299,6 +301,8 @@
       this._activeLegalTargets = new Set();
       this._dragRect = null;
       this._lastDropAnim = null;
+      this._dragRafId = 0;
+      this._pendingDragPos = null;
 
       this._ensureGrid();
       this.bindPointerEvents();
@@ -390,6 +394,22 @@
       if (!this.selectedSq) return;
       const selRec = this._sqMap[this.selectedSq];
       if (selRec) selRec.el.classList.add("selected");
+
+      if (this._isPremoveActive()) {
+        const vGrid = this._premoveVirtualGrid();
+        const targets = this._premoveTargetsForSq(vGrid, this.selectedSq, this.premoveSide);
+        targets.forEach((toSq) => {
+          this._activeLegalTargets.add(toSq);
+          const rec = this._sqMap[toSq];
+          if (rec) {
+            const dot = document.createElement("div");
+            dot.className = rec.pieceKey ? "legal-ring" : "legal-dot";
+            rec.el.appendChild(dot);
+            rec.dotEl = dot;
+          }
+        });
+        return;
+      }
 
       for (let i = 0; i < this.legalMoves.length; i++) {
         const m = this.legalMoves[i];
@@ -507,11 +527,147 @@
       }
     }
 
+    _isPremoveActive() {
+      const stm = this.fen.split(" ")[1];
+      return !!(this.premoveSide && stm !== this.premoveSide);
+    }
+
+    hasPremoves() {
+      return this.premoves.length > 0;
+    }
+
+    shiftPremove() {
+      if (!this.premoves.length) return null;
+      const pm = this.premoves.shift();
+      return pm;
+    }
+
     clearPremove() {
-      if (this.premove) {
-        this.premove = null;
+      if (this.premoves.length > 0) {
+        this.premoves = [];
+        this.selectedSq = null;
         this.render();
       }
+    }
+
+    _premoveVirtualGrid() {
+      const grid = parseFenBoard(this.fen);
+      for (let i = 0; i < this.premoves.length; i++) {
+        const pm = this.premoves[i];
+        const ch = grid[pm.from];
+        if (!ch) continue;
+        const pt = ch.toLowerCase();
+        if (pt === "k") {
+          const f1 = pm.from.charCodeAt(0) - 97;
+          const f2 = pm.to.charCodeAt(0) - 97;
+          if (Math.abs(f2 - f1) === 2) {
+            const rkFrom = (f2 > f1 ? "h" : "a") + pm.from[1];
+            const rkTo = (f2 > f1 ? "f" : "d") + pm.from[1];
+            if (grid[rkFrom]) {
+              grid[rkTo] = grid[rkFrom];
+              delete grid[rkFrom];
+            }
+          }
+        }
+        delete grid[pm.from];
+        grid[pm.to] = pm.promo
+          ? (ch === ch.toUpperCase() ? pm.promo.toUpperCase() : pm.promo.toLowerCase())
+          : ch;
+      }
+      return grid;
+    }
+
+    _premoveTargetsForSq(grid, sq, side) {
+      const targets = new Set();
+      const ch = grid[sq];
+      if (!ch) return targets;
+      const isWhite = side === "w";
+      const pieceWhite = ch === ch.toUpperCase();
+      if (pieceWhite !== isWhite) return targets;
+
+      const f0 = sq.charCodeAt(0) - 97;
+      const r0 = Number(sq[1]) - 1;
+      const pt = ch.toLowerCase();
+      const addSq = (f, r) => {
+        if (f >= 0 && f < 8 && r >= 0 && r < 8) {
+          targets.add("abcdefgh"[f] + String(r + 1));
+        }
+      };
+
+      if (pt === "p") {
+        const dir = isWhite ? 1 : -1;
+        addSq(f0, r0 + dir);
+        if ((isWhite && r0 === 1) || (!isWhite && r0 === 6)) {
+          addSq(f0, r0 + 2 * dir);
+        }
+        addSq(f0 - 1, r0 + dir);
+        addSq(f0 + 1, r0 + dir);
+      } else if (pt === "n") {
+        const jumps = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+        jumps.forEach(([df, dr]) => addSq(f0 + df, r0 + dr));
+      } else if (pt === "k") {
+        for (let df = -1; df <= 1; df++) {
+          for (let dr = -1; dr <= 1; dr++) {
+            if (df !== 0 || dr !== 0) addSq(f0 + df, r0 + dr);
+          }
+        }
+        const homeRank = isWhite ? 0 : 7;
+        if (f0 === 4 && r0 === homeRank) {
+          addSq(6, homeRank);
+          addSq(2, homeRank);
+        }
+      } else {
+        const dirs = [];
+        if (pt === "r" || pt === "q") dirs.push([1,0],[-1,0],[0,1],[0,-1]);
+        if (pt === "b" || pt === "q") dirs.push([1,1],[1,-1],[-1,1],[-1,-1]);
+        dirs.forEach(([df, dr]) => {
+          for (let step = 1; step < 8; step++) {
+            const nf = f0 + df * step;
+            const nr = r0 + dr * step;
+            if (nf < 0 || nf >= 8 || nr < 0 || nr >= 8) break;
+            const nSq = "abcdefgh"[nf] + String(nr + 1);
+            targets.add(nSq);
+            // Chess.com premoves: can premove through enemy pieces, and onto own piece to recapture, stopping behind own piece
+            const occ = grid[nSq];
+            if (occ && (occ === occ.toUpperCase()) === isWhite) break;
+          }
+        });
+      }
+      targets.delete(sq);
+      return targets;
+    }
+
+    _queuePremove(fromSq, toSq) {
+      if (this.premoves.length >= 5) return;
+      const vGrid = this._premoveVirtualGrid();
+      const ch = vGrid[fromSq];
+      if (!ch) return;
+      const pt = ch.toLowerCase();
+      const targetRank = toSq[1];
+      const isPromo = pt === "p" && ((this.premoveSide === "w" && targetRank === "8") || (this.premoveSide === "b" && targetRank === "1"));
+      const commitPm = (promo) => {
+        this.premoves.push(promo ? { from: fromSq, to: toSq, promo } : { from: fromSq, to: toSq });
+        this.selectedSq = null;
+        sounds.play("premove");
+        this.render();
+      };
+      if (!isPromo) {
+        commitPm(null);
+        return;
+      }
+      const side = this.premoveSide;
+      this.promoEl.innerHTML = "";
+      ["q", "r", "b", "n"].forEach((pr) => {
+        const btn = document.createElement("button");
+        btn.className = "promo-btn";
+        btn.innerHTML = `<svg viewBox="0 0 45 45" width="46" height="46">${PIECE_SVGS[side + pr]}</svg>`;
+        btn.addEventListener("click", () => {
+          this.promoEl.classList.add("hidden");
+          commitPm(pr);
+        });
+        this.promoEl.appendChild(btn);
+      });
+      this.promoEl.classList.remove("hidden");
     }
 
     bindPointerEvents() {
@@ -524,9 +680,10 @@
 
         if (ev.button === 2) {
           ev.preventDefault();
-          if (this.premove) {
-            this.premove = null;
-            this.render();
+          // Chess.com behavior: right-click cancels queued premoves first
+          if (this.premoves.length > 0) {
+            this.clearPremove();
+            return;
           }
           this.rightDrag = { startSq: sq, curSq: sq, color: arrowColorForEvent(ev), hlColor: highlightColorForEvent(ev) };
           return;
@@ -544,7 +701,8 @@
 
         if (!this.interactive) return;
 
-        const grid = parseFenBoard(this.fen);
+        const isWaitingForEnginePremove = this._isPremoveActive();
+        const grid = isWaitingForEnginePremove ? this._premoveVirtualGrid() : parseFenBoard(this.fen);
         const pieceChar = grid[sq];
 
         if (this.editorMode) {
@@ -578,13 +736,19 @@
         }
 
         const stm = this.fen.split(" ")[1];
-        const isWaitingForEnginePremove = !!(this.premoveSide && stm !== this.premoveSide);
         const activeSide = isWaitingForEnginePremove ? this.premoveSide : stm;
         const isOurs = pieceChar &&
           ((activeSide === "w" && pieceChar === pieceChar.toUpperCase()) ||
            (activeSide === "b" && pieceChar === pieceChar.toLowerCase()));
 
         if (isWaitingForEnginePremove) {
+          if (this.selectedSq && this.selectedSq !== sq) {
+            const pmTargets = this._premoveTargetsForSq(grid, this.selectedSq, this.premoveSide);
+            if (pmTargets.has(sq)) {
+              this._queuePremove(this.selectedSq, sq);
+              return;
+            }
+          }
           if (isOurs) {
             this._dragRect = this.boardShell.getBoundingClientRect();
             const wasSelected = this.selectedSq === sq;
@@ -592,6 +756,7 @@
               this.selectedSq = sq;
               this._updateSelectionVisuals();
             }
+            const lt = this._premoveTargetsForSq(grid, sq, this.premoveSide);
             this.dragState = {
               fromSq: sq,
               pieceKey: pieceKeyFromChar(pieceChar),
@@ -600,15 +765,12 @@
               active: false,
               ghostEl: null,
               hoverSq: null,
-              legalTargets: null,
+              legalTargets: lt,
               wasSelected,
               isPremove: true
             };
-          } else if (this.selectedSq && this.selectedSq !== sq) {
-            this.premove = { from: this.selectedSq, to: sq };
-            this.selectedSq = null;
-            this.render();
           } else {
+            // Left clicking a non-target square clears queued premoves (Chess.com style)
             this.clearPremove();
             this.selectedSq = null;
             this._updateSelectionVisuals();
@@ -650,6 +812,26 @@
         }
       });
 
+      const applyDragFrame = () => {
+        this._dragRafId = 0;
+        const ds = this.dragState;
+        const pos = this._pendingDragPos;
+        if (!ds || !ds.active || !ds.ghostEl || !pos) return;
+        ds.ghostEl.style.transform = `translate3d(${pos.x}px, ${pos.y}px, 0) translate(-50%, -50%) scale(1.07)`;
+        const hoverSq = this.squareAtPoint(pos.x, pos.y, this._dragRect);
+        if (hoverSq !== ds.hoverSq) {
+          if (ds.hoverSq && this._sqMap[ds.hoverSq]) {
+            this._sqMap[ds.hoverSq].el.classList.remove("drag-target");
+          }
+          ds.hoverSq = hoverSq;
+          if (hoverSq && this._sqMap[hoverSq] && (!ds.legalTargets || ds.legalTargets.has(hoverSq))) {
+            if (hoverSq !== ds.fromSq) {
+              this._sqMap[hoverSq].el.classList.add("drag-target");
+            }
+          }
+        }
+      };
+
       window.addEventListener("pointermove", (ev) => {
         if (this.rightDrag) {
           const sq = this.squareAtPoint(ev.clientX, ev.clientY);
@@ -663,8 +845,9 @@
         const ds = this.dragState;
         if (!ds) return;
         const dist = Math.hypot(ev.clientX - ds.startX, ev.clientY - ds.startY);
-        if (!ds.active && dist > 4) {
+        if (!ds.active && dist > 3) {
           ds.active = true;
+          document.body.classList.add("is-dragging-piece");
           if (this.selectedSq !== ds.fromSq) {
             this.selectedSq = ds.fromSq;
             this._updateSelectionVisuals();
@@ -677,29 +860,24 @@
 
           const rect = this._dragRect || this.boardShell.getBoundingClientRect();
           const sqSize = rect.width / 8;
+          const piecePx = Math.round(sqSize * 0.85);
           const ghost = document.createElementNS("http://www.w3.org/2000/svg", "svg");
           ghost.setAttribute("viewBox", "0 0 45 45");
-          ghost.setAttribute("width", String(Math.round(sqSize * 0.94)));
-          ghost.setAttribute("height", String(Math.round(sqSize * 0.94)));
-          ghost.classList.add("drag-ghost", "piece-svg", ds.pieceKey && ds.pieceKey[0] === "w" ? "piece-w" : "piece-b");
+          ghost.style.width = `${piecePx}px`;
+          ghost.style.height = `${piecePx}px`;
+          ghost.classList.add("drag-ghost", ds.pieceKey && ds.pieceKey[0] === "w" ? "piece-w" : "piece-b");
           ghost.innerHTML = PIECE_SVGS[ds.pieceKey] || "";
+          ghost.style.transform = `translate3d(${ev.clientX}px, ${ev.clientY}px, 0) translate(-50%, -50%) scale(1.07)`;
           document.body.appendChild(ghost);
           ds.ghostEl = ghost;
         }
 
         if (ds.active && ds.ghostEl) {
-          ds.ghostEl.style.transform = `translate3d(${ev.clientX}px, ${ev.clientY}px, 0) translate(-50%, -50%) scale(1.16)`;
-          const hoverSq = this.squareAtPoint(ev.clientX, ev.clientY, this._dragRect);
-          if (hoverSq !== ds.hoverSq) {
-            if (ds.hoverSq && this._sqMap[ds.hoverSq]) {
-              this._sqMap[ds.hoverSq].el.classList.remove("drag-target");
-            }
-            ds.hoverSq = hoverSq;
-            if (hoverSq && this._sqMap[hoverSq] && (!ds.legalTargets || ds.legalTargets.has(hoverSq))) {
-              if (hoverSq !== ds.fromSq) {
-                this._sqMap[hoverSq].el.classList.add("drag-target");
-              }
-            }
+          this._pendingDragPos = { x: ev.clientX, y: ev.clientY };
+          if (!this._dragRafId && typeof window.requestAnimationFrame === "function") {
+            this._dragRafId = window.requestAnimationFrame(applyDragFrame);
+          } else if (typeof window.requestAnimationFrame !== "function") {
+            applyDragFrame();
           }
         }
       });
@@ -721,10 +899,10 @@
         if (ghost.animate) {
           const anim = ghost.animate(
             [
-              { transform: ghost.style.transform || `translate3d(${tx}px, ${ty}px, 0) translate(-50%, -50%) scale(1.16)` },
+              { transform: ghost.style.transform || `translate3d(${tx}px, ${ty}px, 0) translate(-50%, -50%) scale(1.07)` },
               { transform: `translate3d(${tx}px, ${ty}px, 0) translate(-50%, -50%) scale(1)` }
             ],
-            { duration: 115, easing: "cubic-bezier(0.2, 0.9, 0.3, 1)" }
+            { duration: 95, easing: "cubic-bezier(0.2, 0.9, 0.3, 1)" }
           );
           anim.onfinish = fromOrigin;
           anim.oncancel = fromOrigin;
@@ -734,6 +912,12 @@
       };
 
       const clearDragUi = (ds) => {
+        if (this._dragRafId && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(this._dragRafId);
+        }
+        this._dragRafId = 0;
+        this._pendingDragPos = null;
+        document.body.classList.remove("is-dragging-piece");
         if (ds.hoverSq && this._sqMap[ds.hoverSq]) {
           this._sqMap[ds.hoverSq].el.classList.remove("drag-target");
         }
@@ -769,9 +953,6 @@
         this.dragState = null;
 
         const dropSq = this.squareAtPoint(ev.clientX, ev.clientY, this._dragRect);
-        if (ds.hoverSq && this._sqMap[ds.hoverSq]) {
-          this._sqMap[ds.hoverSq].el.classList.remove("drag-target");
-        }
 
         if (ds.isEditor) {
           if (ds.ghostEl) ds.ghostEl.remove();
@@ -796,15 +977,20 @@
         }
 
         if (ds.isPremove) {
-          if (ds.ghostEl) ds.ghostEl.remove();
-          clearDragUi(ds);
           if (ds.active) {
-            if (dropSq && dropSq !== ds.fromSq) {
-              this.premove = { from: ds.fromSq, to: dropSq };
+            if (dropSq && dropSq !== ds.fromSq && ds.legalTargets && ds.legalTargets.has(dropSq)) {
+              if (ds.ghostEl) ds.ghostEl.remove();
+              clearDragUi(ds);
+              this._queuePremove(ds.fromSq, dropSq);
+              return;
             }
+            clearDragUi(ds);
             this.selectedSq = null;
-            this.render();
+            this._updateSelectionVisuals();
+            snapBackGhost(ds);
           } else {
+            if (ds.ghostEl) ds.ghostEl.remove();
+            clearDragUi(ds);
             if (ds.wasSelected) {
               this.selectedSq = null;
               this._updateSelectionVisuals();
@@ -830,6 +1016,7 @@
               return;
             }
           }
+          clearDragUi(ds);
           this.selectedSq = null;
           this._updateSelectionVisuals();
           snapBackGhost(ds);
@@ -1057,8 +1244,8 @@
 
         let dx = 0;
         let dy = 0;
-        let dur = 195;
-        let easing = "cubic-bezier(0.22, 1, 0.36, 1)";
+        let dur = 135;
+        let easing = "cubic-bezier(0.2, 0.9, 0.25, 1)";
         let startScale = 1;
 
         if (dropPoint) {
@@ -1067,9 +1254,9 @@
           const centerY = rect.top + (p2.y / 800) * rect.height;
           dx = dropPoint.x - centerX;
           dy = dropPoint.y - centerY;
-          dur = 90;
+          dur = 55;
           easing = "cubic-bezier(0.2, 0.9, 0.3, 1)";
-          startScale = 1.12;
+          startScale = 1.07;
           if (Math.hypot(dx, dy) < 2 && startScale === 1) return;
         } else {
           const p1 = this.sqCenter(fromSq);
@@ -1085,9 +1272,9 @@
         if (!dropPoint && extraStyle === "knight") {
           anim = targetEl.animate([
             { transform: `translate3d(${dx}px, ${dy}px, 0) scale(1)` },
-            { transform: `translate3d(${dx * 0.4}px, ${dy * 0.4 - 16}px, 0) scale(1.22)` },
+            { transform: `translate3d(${dx * 0.4}px, ${dy * 0.4 - 14}px, 0) scale(1.16)` },
             { transform: "translate3d(0, 0, 0) scale(1)" }
-          ], { duration: 225, easing });
+          ], { duration: 175, easing });
         } else {
           anim = targetEl.animate([
             { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${startScale})` },
@@ -1186,12 +1373,20 @@
 
     render() {
       this._ensureGrid();
-      const grid = parseFenBoard(this.fen);
+      const showPremovePreview = this._isPremoveActive() && this.premoves.length > 0;
+      const grid = showPremovePreview ? this._premoveVirtualGrid() : parseFenBoard(this.fen);
+      const pmSqSet = new Set();
+      if (this.premoves.length > 0) {
+        for (let i = 0; i < this.premoves.length; i++) {
+          pmSqSet.add(this.premoves[i].from);
+          pmSqSet.add(this.premoves[i].to);
+        }
+      }
 
       Object.values(this._sqMap).forEach((rec) => {
         const sq = rec.sq;
         const wantLast = !!(this.lastMove && (this.lastMove.from === sq || this.lastMove.to === sq));
-        const wantPremove = !!(this.premove && (this.premove.from === sq || this.premove.to === sq));
+        const wantPremove = pmSqSet.has(sq);
         const wantCheck = this.checkSq === sq;
 
         rec.el.classList.toggle("last-move", wantLast);

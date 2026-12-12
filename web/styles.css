@@ -603,10 +603,16 @@ input, textarea, select {
   position: fixed;
   left: 0;
   top: 0;
+  width: auto;
+  height: auto;
+  shape-rendering: geometricPrecision;
   pointer-events: none;
   z-index: 100;
   will-change: transform;
   transform-origin: center center;
+}
+body.is-dragging-piece, body.is-dragging-piece * {
+  cursor: grabbing !important;
 }
 
 .fx-layer {
@@ -1704,12 +1710,12 @@ input, textarea, select {
   padding: 6px 8px;
 }
 
-/* Premoves, Clocks, Motif Pills, Move Reason, Opening Tree, Mistake Trainer */
+/* Premoves (Chess.com style crimson highlight) */
 .sq.premove-sq::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: rgba(168, 85, 247, 0.42);
+  background: rgba(235, 75, 75, 0.44);
   pointer-events: none;
   z-index: 2;
 }
@@ -2259,11 +2265,13 @@ html[data-ui-mood="high"] .coord-file {
 }
 
 /* Pure crisp vector neon strokes on SVG pieces (zero drop-shadow blur cost!) */
-html[data-ui-mood="high"] .piece-svg.piece-w g {
+html[data-ui-mood="high"] .piece-svg.piece-w g,
+html[data-ui-mood="high"] .drag-ghost.piece-w g {
   fill: #f0fdff;
   stroke: #0e7490;
 }
-html[data-ui-mood="high"] .piece-svg.piece-b g {
+html[data-ui-mood="high"] .piece-svg.piece-b g,
+html[data-ui-mood="high"] .drag-ghost.piece-b g {
   fill: #14082a;
   stroke: #ff47e0;
 }

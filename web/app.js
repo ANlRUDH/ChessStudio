@@ -919,6 +919,8 @@
       badge: null,
       animate: true
     });
+    const allowPmNow = state.playMode && state.playControlMode === "auto" && !isGameOver();
+    board.setPremoveMode(allowPmNow ? state.humanSide : null);
     renderMovesList();
     renderCapturedAndMaterial();
 
@@ -1082,18 +1084,23 @@
       return;
     }
 
-    // Execute queued premove if now legal on user's turn
-    if (board.premove && currentFen().split(" ")[1] === state.humanSide) {
-      const pm = board.premove;
-      board.clearPremove();
-      const matches = state.legalMoves.filter((m) => m.from === pm.from && m.to === pm.to);
+    // Execute queued premove (Chess.com multi-premove queue) if now legal on user's turn
+    if (board.hasPremoves() && currentFen().split(" ")[1] === state.humanSide) {
+      const pm = board.shiftPremove();
+      const matches = pm
+        ? state.legalMoves.filter((m) => m.from === pm.from && m.to === pm.to && (!pm.promo || m.promo === pm.promo))
+        : [];
       if (matches.length > 0) {
         const chosen = matches.find((m) => m.promo === "q") || matches[0];
         setTimeout(() => {
           if (state.playMode && !isGameOver() && currentFen().split(" ")[1] === state.humanSide) {
             onUserBoardMove(chosen);
           }
-        }, 35);
+        }, 20);
+      } else {
+        // Invalidated premove clears remaining queued premoves cleanly
+        board.clearPremove();
+        board.render();
       }
     }
   }
@@ -2508,16 +2515,18 @@
             if (!dragging && Math.hypot(mev.clientX - sx, mev.clientY - sy) > 5) {
               dragging = true;
               const sqSize = $("boardShell") ? $("boardShell").getBoundingClientRect().width / 8 : 48;
+              const piecePx = Math.round(sqSize * 0.85);
               dragGhost = document.createElementNS("http://www.w3.org/2000/svg", "svg");
               dragGhost.setAttribute("viewBox", "0 0 45 45");
-              dragGhost.setAttribute("width", String(Math.round(sqSize * 0.92)));
-              dragGhost.setAttribute("height", String(Math.round(sqSize * 0.92)));
-              dragGhost.classList.add("drag-ghost", "piece-svg", rowDef.color === "w" ? "piece-w" : "piece-b");
+              dragGhost.style.width = `${piecePx}px`;
+              dragGhost.style.height = `${piecePx}px`;
+              dragGhost.classList.add("drag-ghost", rowDef.color === "w" ? "piece-w" : "piece-b");
               dragGhost.innerHTML = svgs[key] || "";
+              dragGhost.style.transform = `translate3d(${mev.clientX}px, ${mev.clientY}px, 0) translate(-50%, -50%) scale(1.07)`;
               document.body.appendChild(dragGhost);
             }
             if (dragging && dragGhost) {
-              dragGhost.style.transform = `translate3d(${mev.clientX}px, ${mev.clientY}px, 0) translate(-50%, -50%) scale(1.14)`;
+              dragGhost.style.transform = `translate3d(${mev.clientX}px, ${mev.clientY}px, 0) translate(-50%, -50%) scale(1.07)`;
             }
           };
 
