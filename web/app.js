@@ -914,7 +914,7 @@
     board.setState({
       fen: nextFen,
       legalMoves: [],
-      lastMove: { from, to, promo },
+      lastMove: { from, to, promo, fromPremove: Boolean(mv.fromPremove) },
       inCheck: san.endsWith("+") || san.endsWith("#"),
       badge: null,
       animate: true
@@ -1060,17 +1060,56 @@
       promo: botPromo
     }, res.fen, res.eval_display || null, typeof res.win_pct === "number" ? res.win_pct : null);
     creditClockIncrement(stm);
+
+    const botLegal = Array.isArray(res.legal_moves) ? res.legal_moves : null;
+    if (botLegal) {
+      state.legalMoves = botLegal;
+      state.inCheck = Boolean(res.in_check);
+      state.checkmate = Boolean(res.checkmate);
+      state.stalemate = Boolean(res.stalemate);
+      state.insufficient = Boolean(res.insufficient);
+    }
+
+    // Validate queued premove BEFORE rendering res.fen so invalid premoves snap back cleanly
+    // and valid premoves stay previewed without flickering backward while bot's move lands!
+    let queuedPremoveMove = null;
+    if (board.hasPremoves() && botLegal && res.fen.split(" ")[1] === state.humanSide && !res.checkmate && !res.stalemate) {
+      const pm = board.premoves[0];
+      const matches = botLegal.filter((m) => m.from === pm.from && m.to === pm.to && (!pm.promo || m.promo === pm.promo));
+      if (matches.length > 0) {
+        queuedPremoveMove = matches.find((m) => m.promo === "q") || matches[0];
+      } else {
+        board.clearPremove();
+      }
+    } else if (board.hasPremoves() && (res.checkmate || res.stalemate || res.insufficient)) {
+      board.clearPremove();
+    }
+
     board.setState({
       fen: res.fen,
-      legalMoves: [],
+      legalMoves: state.legalMoves,
       lastMove: { from: botFrom, to: botTo, promo: botPromo },
-      inCheck: (res.san || "").endsWith("+") || (res.san || "").endsWith("#"),
+      inCheck: state.inCheck || (res.san || "").endsWith("+") || (res.san || "").endsWith("#"),
       badge: null,
       animate: true
     });
     renderMovesList();
     renderCapturedAndMaterial();
     const botPlyIdx = state.moves.length - 1;
+    if (queuedPremoveMove && state.playMode && !isGameOver() && currentFen().split(" ")[1] === state.humanSide) {
+      if (state.playShowEvalBar || state.playShowEvalGraph) {
+        enqueueMoveClassification(botPlyIdx, beforeEngineFen, res.uci, state.playEngineId);
+      }
+      savePlaySession();
+      board.shiftPremove();
+      setTimeout(() => {
+        if (state.playMode && !isGameOver() && currentFen().split(" ")[1] === state.humanSide) {
+          onUserBoardMove({ ...queuedPremoveMove, fromPremove: true });
+        }
+      }, 65);
+      return;
+    }
+
     await syncPosition(true, false);
     if (state.playMode && (state.playShowEvalBar || state.playShowEvalGraph)) {
       enqueueMoveClassification(botPlyIdx, beforeEngineFen, res.uci, state.playEngineId);
@@ -1084,23 +1123,16 @@
       return;
     }
 
-    // Execute queued premove (Chess.com multi-premove queue) if now legal on user's turn
+    // Fallback check if botLegal wasn't present
     if (board.hasPremoves() && currentFen().split(" ")[1] === state.humanSide) {
-      const pm = board.shiftPremove();
-      const matches = pm
-        ? state.legalMoves.filter((m) => m.from === pm.from && m.to === pm.to && (!pm.promo || m.promo === pm.promo))
-        : [];
+      const pm = board.premoves[0];
+      const matches = state.legalMoves.filter((m) => m.from === pm.from && m.to === pm.to && (!pm.promo || m.promo === pm.promo));
       if (matches.length > 0) {
         const chosen = matches.find((m) => m.promo === "q") || matches[0];
-        setTimeout(() => {
-          if (state.playMode && !isGameOver() && currentFen().split(" ")[1] === state.humanSide) {
-            onUserBoardMove(chosen);
-          }
-        }, 20);
+        board.shiftPremove();
+        onUserBoardMove({ ...chosen, fromPremove: true });
       } else {
-        // Invalidated premove clears remaining queued premoves cleanly
         board.clearPremove();
-        board.render();
       }
     }
   }

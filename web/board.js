@@ -742,16 +742,18 @@
            (activeSide === "b" && pieceChar === pieceChar.toLowerCase()));
 
         if (isWaitingForEnginePremove) {
-          if (this.selectedSq && this.selectedSq !== sq) {
-            const pmTargets = this._premoveTargetsForSq(grid, this.selectedSq, this.premoveSide);
-            if (pmTargets.has(sq)) {
-              this._queuePremove(this.selectedSq, sq);
-              return;
-            }
+          const prevSel = this.selectedSq;
+          const prevTargets = (prevSel && prevSel !== sq)
+            ? this._premoveTargetsForSq(grid, prevSel, this.premoveSide)
+            : null;
+          if (!isOurs && prevTargets && prevTargets.has(sq)) {
+            this._queuePremove(prevSel, sq);
+            return;
           }
           if (isOurs) {
             this._dragRect = this.boardShell.getBoundingClientRect();
-            const wasSelected = this.selectedSq === sq;
+            const recaptureFromSq = (prevTargets && prevTargets.has(sq)) ? prevSel : null;
+            const wasSelected = (prevSel === sq);
             if (!wasSelected) {
               this.selectedSq = sq;
               this._updateSelectionVisuals();
@@ -767,13 +769,16 @@
               hoverSq: null,
               legalTargets: lt,
               wasSelected,
+              recaptureFromSq,
               isPremove: true
             };
-          } else {
-            // Left clicking a non-target square clears queued premoves (Chess.com style)
-            this.clearPremove();
+          } else if (this.selectedSq) {
+            // First tap on non-target empty square deselects without wiping queued premoves
             this.selectedSq = null;
             this._updateSelectionVisuals();
+          } else {
+            // Tapping an empty square with nothing selected clears queued premoves (mobile-friendly)
+            this.clearPremove();
           }
           return;
         }
@@ -991,7 +996,10 @@
           } else {
             if (ds.ghostEl) ds.ghostEl.remove();
             clearDragUi(ds);
-            if (ds.wasSelected) {
+            if (ds.recaptureFromSq) {
+              // Tapped own piece that was a recapture premove target of previously selected piece
+              this._queuePremove(ds.recaptureFromSq, ds.fromSq);
+            } else if (ds.wasSelected) {
               this.selectedSq = null;
               this._updateSelectionVisuals();
             }
@@ -1057,7 +1065,10 @@
 
     setState({ fen, legalMoves, lastMove, inCheck, badge, animate = true }) {
       const prevFen = this.fen;
+      const isSamePosReconcile = (prevFen === fen && !animate);
+      const fromPremove = Boolean(lastMove && lastMove.fromPremove);
       const fx = (animate && prevFen !== fen && lastMove) ? detectMoveFx(prevFen, fen, lastMove) : null;
+      if (fx && fromPremove) fx.fromPremove = true;
       if (fx && this._lastDropAnim &&
           this._lastDropAnim.from === fx.from &&
           this._lastDropAnim.to === fx.to &&
@@ -1102,7 +1113,9 @@
       this.legalMoves = legalMoves || [];
       this.lastMove = lastMove || null;
       this.badge = badge || null;
-      this.selectedSq = null;
+      if (!isSamePosReconcile) {
+        this.selectedSq = null;
+      }
 
       this.checkSq = null;
       if (inCheck) {
@@ -1286,9 +1299,11 @@
         anim.oncancel = clean;
       };
 
-      animateSlide(fx.from, fx.to, fx.pieceType === "n" && fx.type === "capture" ? "knight" : null, fx.dropPoint || null);
-      if (fx.type === "castle") {
-        animateSlide(fx.rookFrom, fx.rookTo);
+      if (!fx.fromPremove) {
+        animateSlide(fx.from, fx.to, fx.pieceType === "n" && fx.type === "capture" ? "knight" : null, fx.dropPoint || null);
+        if (fx.type === "castle") {
+          animateSlide(fx.rookFrom, fx.rookTo);
+        }
       }
 
       this.fxEl.innerHTML = "";
@@ -1373,7 +1388,7 @@
 
     render() {
       this._ensureGrid();
-      const showPremovePreview = this._isPremoveActive() && this.premoves.length > 0;
+      const showPremovePreview = !!this.premoveSide && this.premoves.length > 0;
       const grid = showPremovePreview ? this._premoveVirtualGrid() : parseFenBoard(this.fen);
       const pmSqSet = new Set();
       if (this.premoves.length > 0) {

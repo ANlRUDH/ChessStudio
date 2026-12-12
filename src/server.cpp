@@ -1536,12 +1536,30 @@ void StudioServer::handle_http(uintptr_t sock_val,
             }
             std::string san = b.move_to_san(*mv);
             b.make_move(*mv);
+            JsonArray legal_arr;
+            for (const auto& lm : b.generate_legal_moves()) {
+                JsonObject mo;
+                mo["uci"] = b.move_to_uci(lm);
+                mo["san"] = b.move_to_san(lm);
+                mo["from"] = square_to_str(lm.from);
+                mo["to"] = square_to_str(lm.to);
+                if (lm.promo != NONE_PT) {
+                    static constexpr char P[] = "pnbrqk";
+                    mo["promo"] = std::string(1, P[lm.promo]);
+                }
+                legal_arr.emplace_back(std::move(mo));
+            }
             JsonObject res{
                 {"ok", true},
                 {"uci", snap.bestmove_uci},
                 {"san", san},
                 {"fen", b.to_fen()},
-                {"engine_name", snap.engine_name}
+                {"engine_name", snap.engine_name},
+                {"in_check", b.is_check()},
+                {"checkmate", b.is_checkmate()},
+                {"stalemate", b.is_stalemate()},
+                {"insufficient", b.is_insufficient_material()},
+                {"legal_moves", JsonValue(std::move(legal_arr))}
             };
             if (!snap.lines.empty()) {
                 res["eval_display"] = snap.lines[0].score.display();
