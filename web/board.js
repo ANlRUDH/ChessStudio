@@ -689,7 +689,7 @@
           return;
         }
 
-        if (ev.button !== 0) return;
+        if (ev.pointerType === "mouse" && ev.button !== 0) return;
 
         // Left press clears user right-click annotations
         if (this.userArrows.length || Object.keys(this.userHighlights).length) {
@@ -716,6 +716,7 @@
           if (pieceChar) {
             this._dragRect = this.boardShell.getBoundingClientRect();
             this.dragState = {
+              pointerId: ev.pointerId,
               fromSq: sq,
               pieceKey: pieceKeyFromChar(pieceChar),
               pieceChar,
@@ -760,6 +761,7 @@
             }
             const lt = this._premoveTargetsForSq(grid, sq, this.premoveSide);
             this.dragState = {
+              pointerId: ev.pointerId,
               fromSq: sq,
               pieceKey: pieceKeyFromChar(pieceChar),
               startX: ev.clientX,
@@ -795,6 +797,7 @@
             if (this.legalMoves[i].from === sq) lt.add(this.legalMoves[i].to);
           }
           this.dragState = {
+            pointerId: ev.pointerId,
             fromSq: sq,
             pieceKey: pieceKeyFromChar(pieceChar),
             startX: ev.clientX,
@@ -849,6 +852,7 @@
 
         const ds = this.dragState;
         if (!ds) return;
+        if (ds.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== ds.pointerId) return;
         const dist = Math.hypot(ev.clientX - ds.startX, ev.clientY - ds.startY);
         if (!ds.active && dist > 3) {
           ds.active = true;
@@ -953,7 +957,9 @@
           return;
         }
 
-        if (!this.dragState || ev.button !== 0) return;
+        if (!this.dragState) return;
+        if (this.dragState.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== this.dragState.pointerId) return;
+        if (ev.pointerType === "mouse" && ev.button !== 0) return;
         const ds = this.dragState;
         this.dragState = null;
 
@@ -1039,8 +1045,9 @@
       };
 
       window.addEventListener("pointerup", finishPointer);
-      window.addEventListener("pointercancel", () => {
+      window.addEventListener("pointercancel", (ev) => {
         if (this.dragState) {
+          if (this.dragState.pointerId !== undefined && ev && ev.pointerId !== undefined && ev.pointerId !== this.dragState.pointerId) return;
           if (this.dragState.ghostEl) this.dragState.ghostEl.remove();
           clearDragUi(this.dragState);
         }
@@ -1437,6 +1444,7 @@
     dispatchMoveChoices(matching) {
       if (matching.length === 1) {
         this.selectedSq = null;
+        this._updateSelectionVisuals();
         this.onMove(matching[0]);
         return;
       }

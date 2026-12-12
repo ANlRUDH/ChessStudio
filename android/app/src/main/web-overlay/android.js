@@ -27,8 +27,8 @@
   // ---------------------------------------------------------------------------
   // 1. Touch arrows: hold >= 360ms on a square and drag to draw/toggle an arrow.
   // ---------------------------------------------------------------------------
-  const LONG_PRESS_MS = 360;
-  const DRAG_CANCEL_PX = 10;
+  const LONG_PRESS_MS = 380;
+  const DRAG_CANCEL_PX = 4;
 
   if (typeof window.ChessBoardWidget === "function") {
     const BaseBoard = window.ChessBoardWidget;
@@ -77,7 +77,9 @@
           timer = setTimeout(() => {
             timer = null;
             if (activePointer !== ev.pointerId) return;
+            if (this.dragState && this.dragState.active) return;
             arrowMode = true;
+            document.body.classList.remove("is-dragging-piece");
             if (this.dragState && this.dragState.ghostEl) this.dragState.ghostEl.remove();
             this.dragState = null;
             this.selectedSq = null;
@@ -96,7 +98,7 @@
             ev.stopImmediatePropagation();
             return;
           }
-          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > DRAG_CANCEL_PX) {
+          if ((this.dragState && this.dragState.active) || Math.hypot(ev.clientX - startX, ev.clientY - startY) > DRAG_CANCEL_PX) {
             cancelTimer();
           }
         }, true);

@@ -517,6 +517,7 @@ input, textarea, select {
   display: grid;
   grid-template-columns: repeat(8, 1fr);
   grid-template-rows: repeat(8, 1fr);
+  touch-action: none;
 }
 
 .sq {
@@ -524,6 +525,7 @@ input, textarea, select {
   display: grid;
   place-items: center;
   contain: layout style;
+  touch-action: none;
 }
 .sq.light { background: var(--sq-light); }
 .sq.dark { background: var(--sq-dark); }

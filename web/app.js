@@ -359,11 +359,14 @@
       if ((stm === "w" ? state.clock.wMs : state.clock.bMs) <= 0) {
         state.timeoutSide = stm;
         state.clock.running = false;
+        state.legalMoves = [];
         board.setPremoveMode(null);
+        board.setState({ fen: currentFen(), legalMoves: [], lastMove: board.lastMove, inCheck: state.inCheck, badge: board.badge, animate: false });
         renderClockDisplays();
         updateGameBanner();
         setTimeoutReaction(stm === state.humanSide);
         if (window.ChessSounds) window.ChessSounds.play("gameover");
+        showToast(stm === state.humanSide ? "Time out — you lost on time" : "Time out — you won on time!");
         return;
       }
       renderClockDisplays();
@@ -502,7 +505,7 @@
   async function syncPosition(triggerEngine = true, animate = true) {
     const fen = currentFen();
     const uciList = state.moves.slice(0, state.ply).map((m) => m.uci);
-    const allowPlayEval = state.playMode && (state.playShowEvalBar || state.playShowEvalGraph);
+    const allowPlayEval = state.playMode && (state.playShowEvalBar || state.playShowEvalGraph) && fen.split(" ")[1] === state.humanSide;
     const shouldRun = !state.editorActive && triggerEngine && !state.searchPaused && !state.eveMode && (!state.playMode || allowPlayEval);
 
     const multipvToUse = state.suggMode === "single" ? 1 : state.multipv;
@@ -936,7 +939,10 @@
   }
 
   async function onUserBoardMove(mv) {
-    if (isGameOver()) return;
+    if (isGameOver()) {
+      showToast("Game over — start a new game to play again");
+      return;
+    }
 
     if (state.view === "mistakes" && state.activePuzzle && !state.puzzleSolved) {
       const pz = state.activePuzzle;
