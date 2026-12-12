@@ -1307,7 +1307,7 @@ void StudioServer::handle_http(uintptr_t sock_val,
             JsonValue j = parse_json(body);
             std::string fen = j["fen"].as_string(START_FEN);
             std::string start_fen = j["start_fen"].as_string(START_FEN);
-            int multipv = std::clamp(j["multipv"].as_int(3), 1, 10);
+            int multipv = std::clamp(j["multipv"].as_int(2), 1, 10);
             int threads = std::clamp(j["threads"].as_int(4), 1, 64);
             int hash_mb = std::clamp(j["hash_mb"].as_int(128), 16, 2048);
             int movetime_ms = std::clamp(j["movetime_ms"].as_int(0), 0, 60000);

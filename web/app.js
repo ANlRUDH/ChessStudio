@@ -14,8 +14,8 @@
     threefold: false,
     fiftyMove: false,
     suggMode: "multi", // "multi" | "single"
-    multipv: 3,
-    depthLimit: 0,
+    multipv: 2,
+    depthLimit: 24,
     searchMovetimeMs: 0,
     singleEngineId: "",
     searchPaused: false,
@@ -2284,13 +2284,17 @@
   function syncEditorWarnings() {
     const fen = board.fen || currentFen();
     const { wk, bk } = countKingsInFen(fen);
-    const missing = wk !== 1 || bk !== 1;
+    const missing = wk === 0 || bk === 0;
+    const tooMany = wk > 1 || bk > 1;
+    const invalid = wk !== 1 || bk !== 1;
     const warnEl = $("editorKingWarn");
     const addKBtn = $("btnEditorAddKings");
     if (warnEl) {
-      warnEl.classList.toggle("warn", missing);
+      warnEl.classList.toggle("warn", invalid);
       warnEl.textContent = missing
-        ? `Need both Kings (W:${wk}, B:${bk}) before Done. Click + Kings to place missing King(s).`
+        ? `Need both Kings (W:${wk}, B:${bk}) before Done. Click + Kings or drag Kings onto the board.`
+        : tooMany
+        ? `Need exactly 1 King per side (W:${wk}, B:${bk}) before Done. Drag extra King off the board.`
         : "Drag pieces onto board, or drag a piece off the board to remove it.";
     }
     if (addKBtn) addKBtn.classList.toggle("hidden", !missing);
@@ -2305,8 +2309,8 @@
     wrap.dataset.built = "1";
     const svgs = window.ChessPieceSvgs || {};
     const rows = [
-      { label: "White", color: "w", pcs: ["Q", "R", "B", "N", "P"] },
-      { label: "Black", color: "b", pcs: ["q", "r", "b", "n", "p"] },
+      { label: "White", color: "w", pcs: ["K", "Q", "R", "B", "N", "P"] },
+      { label: "Black", color: "b", pcs: ["k", "q", "r", "b", "n", "p"] },
     ];
     rows.forEach((rowDef) => {
       const row = document.createElement("div");

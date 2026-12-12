@@ -98,7 +98,7 @@ private:
     uint64_t current_search_id_ = 0;
     std::string current_fen_ = START_FEN;
     Color current_stm_ = WHITE;
-    int requested_multipv_ = 3;
+    int requested_multipv_ = 2;
     std::map<int, PvLine> pv_map_;
     std::string last_bestmove_;
     bool uciok_seen_ = false;
